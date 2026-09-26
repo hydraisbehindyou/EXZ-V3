@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EXZ V3 — Discord Soundboard Panel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <button id="themeToggle" class="theme-toggle" title="Toggle theme">🌙</button>
+  <button id="logoutBtn" class="logout-btn" title="Log out">Log out</button>
+
+  <div class="wrap">
+    <header class="deck-header">
+      <img class="mascot" src="mascot.png" alt="" />
+      <div class="deck-header-text">
+        <h1>EXZ V3</h1>
+        <p class="deck-sub">Voice &amp; soundboard control</p>
+      </div>
+    </header>
+
+    <p class="telemetry" id="botStatus">Checking bot status…</p>
+
+    <div class="deck">
+
+      <section class="module module-select">
+        <h2>Choose bot</h2>
+        <label>Active bot
+          <select id="botSelect"></select>
+        </label>
+        <div id="botHealth" class="health"></div>
+      </section>
+
+      <section class="module module-connect">
+        <h2>Connect</h2>
+        <label>Server (Guild) ID
+          <input type="text" id="guildId" placeholder="e.g. 123456789012345678" />
+        </label>
+        <label>Voice Channel
+          <select id="channelSelect">
+            <option value="">— load channels first —</option>
+          </select>
+        </label>
+        <div class="btn-row">
+          <button id="loadChannelsBtn" class="secondary">Load channels</button>
+          <button id="previewMembersBtn" class="secondary">Preview members</button>
+        </div>
+        <div id="membersPreview" class="members-preview"></div>
+        <div class="btn-row">
+          <button id="joinBtn" class="primary">Join channel</button>
+          <button id="rejoinBtn" class="secondary">Rejoin last</button>
+          <button id="disconnectBtn" class="danger">Disconnect</button>
+        </div>
+      </section>
+
+      <section class="module module-sound">
+        <h2>Sound library</h2>
+        <label>Upload a sound file (mp3, wav, ogg…)
+          <input type="file" id="soundFile" accept="audio/*" />
+        </label>
+        <div class="btn-row">
+          <button id="uploadBtn">Upload</button>
+        </div>
+        <div id="soundList" class="sound-list"></div>
+
+        <label class="volume-label">Volume: <span id="volumeReadout">100%</span> <span class="hint">(5000% max — high values distort on purpose)</span>
+         <input type="range" id="volumeSlider" min="0" max="5000" value="100" />
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="loopToggle" /> Loop selected sound
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="amplifyToggle" /> Amplify (loudness boost + limiter)
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="bassBoostToggle" /> Bass boost
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="distortionToggle" /> Distortion
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="playOnJoinToggle" /> Play selected sound automatically on join
+        </label>
+
+        <div class="btn-row">
+          <button id="playBtn" class="primary">▶ Play</button>
+          <button id="stopBtn" class="danger">■ Stop</button>
+        </div>
+      </section>
+
+      <section class="module module-control">
+        <h2>Bot control</h2>
+        <div class="btn-row">
+          <button id="muteBotsBtn" class="danger">Mute (self)</button>
+          <button id="unmuteBotsBtn" class="secondary">Unmute</button>
+        </div>
+      </section>
+
+    </div>
+
+    <section class="module module-log">
+      <h2>Log</h2>
+      <div id="log" class="log"></div>
+    </section>
+
+    <footer class="watermark">Developed By Hydra</footer>
+  </div>
+
+  <div id="toastHost" class="toast-host"></div>
+
+  <script src="script.js"></script>
+</body>
+</html>

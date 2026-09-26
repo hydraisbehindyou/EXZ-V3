@@ -1,0 +1,982 @@
+const logEl = document.getElementById('log');
+const statusEl = document.getElementById('botStatus');
+const botSelect = document.getElementById('botSelect');
+const botHealthEl = document.getElementById('botHealth');
+const toastHost = document.getElementById('toastHost');
+
+let selectedSoundId = null;
+let latestBotsData = [];
+
+// The slider is a display range from 0% to 5000%.
+const VOLUME_MAX_PERCENT = 5000;
+
+function headers(extra = {}) {
+  return extra;
+}
+
+function clampPercent(value) {
+  const v = Number(value);
+
+  if (!Number.isFinite(v)) {
+    return 0;
+  }
+
+  return Math.min(Math.max(v, 0), VOLUME_MAX_PERCENT);
+}
+
+function syncVolumeDisplay(value) {
+  const percent = Math.round(clampPercent(value));
+  const slider = document.getElementById('volumeSlider');
+  const readout = document.getElementById('volumeReadout');
+
+  if (slider) {
+    slider.min = '0';
+    slider.max = String(VOLUME_MAX_PERCENT);
+    slider.step = '1';
+    slider.value = String(percent);
+  }
+
+  if (readout) {
+    readout.textContent = `${percent}%`;
+  }
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+
+  if (res.status === 401) {
+    window.location.href = '/login.html';
+    throw new Error('Session expired — redirecting to login.');
+  }
+
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+
+  return data;
+}
+
+// ---------- theme ----------
+
+const themeToggle = document.getElementById('themeToggle');
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+
+  if (themeToggle) {
+    themeToggle.textContent = theme === 'light' ? '☀️' : '🌙';
+  }
+
+  localStorage.setItem('theme', theme);
+}
+
+applyTheme(localStorage.getItem('theme') || 'dark');
+
+if (themeToggle) {
+  themeToggle.addEventListener('click', () => {
+    const next =
+      document.documentElement.getAttribute('data-theme') === 'light'
+        ? 'dark'
+        : 'light';
+
+    applyTheme(next);
+  });
+}
+
+// ---------- toasts ----------
+
+function toast(message, ok = true) {
+  const el = document.createElement('div');
+  el.className = `toast${ok ? '' : ' fail'}`;
+  el.textContent = message;
+  toastHost.appendChild(el);
+
+  setTimeout(() => el.remove(), 3800);
+}
+
+function log(msg, ok = true) {
+  const time = new Date().toLocaleTimeString();
+  const line = document.createElement('div');
+
+  if (!ok) {
+    line.className = 'fail';
+  }
+
+  line.textContent = `[${time}] ${msg}`;
+  line.dataset.logKey = `${time}|${msg}|${ok ? 'ok' : 'fail'}`;
+
+  const duplicate = [...logEl.children].some(
+    (existing) => existing.dataset.logKey === line.dataset.logKey
+  );
+
+  if (duplicate) {
+    return;
+  }
+
+  logEl.prepend(line);
+
+  while (logEl.children.length > 200) {
+    logEl.removeChild(logEl.lastChild);
+  }
+}
+
+// ---------- helpers ----------
+
+function currentBotId() {
+  return botSelect.value;
+}
+
+function bots0() {
+  return latestBotsData[0] ? latestBotsData[0].id : '';
+}
+
+function logResults(results, verb) {
+  results.forEach((result) => {
+    if (result.ok !== false) {
+      toast(
+        `${result.name}: ${verb} ok${
+          result.joined ? ` — "${result.joined}"` : ''
+        }.`
+      );
+    } else {
+      toast(
+        `${result.name}: ${verb} failed — ${result.error}`,
+        false
+      );
+    }
+
+    log(
+      `${result.name}: ${verb} ${
+        result.ok !== false ? 'ok' : `failed — ${result.error}`
+      }`,
+      result.ok !== false
+    );
+  });
+}
+
+function fmtUptime(ms) {
+  if (!ms) {
+    return '—';
+  }
+
+  const seconds = Math.floor(ms / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+
+  return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+// Converts server data into the slider's 0–5000 display value.
+function getBotDisplayVolume(bot) {
+  if (!bot) {
+    return 0;
+  }
+
+  // Preferred value returned by the corrected server.
+  if (Number.isFinite(Number(bot.displayVolume))) {
+    return clampPercent(bot.displayVolume);
+  }
+
+  // Compatibility with older server responses where b.volume was internal
+  // 0–1.5 and the maximum internal value represented 5000%.
+  const internalVolume = Number(bot.volume);
+
+  if (!Number.isFinite(internalVolume)) {
+    return 0;
+  }
+
+  return clampPercent((internalVolume / 1.5) * VOLUME_MAX_PERCENT);
+}
+
+// ---------- bot list / status ----------
+
+async function loadBots() {
+  try {
+    const data = await api('/api/bots', {
+      headers: headers(),
+    });
+
+    latestBotsData = Array.isArray(data.bots) ? data.bots : [];
+
+    const previouslySelected = botSelect.value;
+    botSelect.innerHTML = '';
+
+    const allOption = document.createElement('option');
+    allOption.value = 'all';
+    allOption.textContent = `ALL BOTS (${latestBotsData.length})`;
+    botSelect.appendChild(allOption);
+
+    latestBotsData.forEach((bot) => {
+      const option = document.createElement('option');
+      option.value = bot.id;
+      option.textContent = `${bot.name}${
+        bot.tag ? ` (${bot.tag})` : ' (connecting…)'
+      }`;
+      botSelect.appendChild(option);
+    });
+
+    if (
+      previouslySelected &&
+      [...botSelect.options].some(
+        (option) => option.value === previouslySelected
+      )
+    ) {
+      botSelect.value = previouslySelected;
+    }
+
+    renderHealth();
+    updateSliderStateForCurrentBot();
+  } catch (err) {
+    log(`Could not load bot list: ${err.message}`, false);
+  }
+}
+
+function renderHealth() {
+  if (currentBotId() === 'all') {
+    botHealthEl.innerHTML = latestBotsData
+      .map(
+        (bot) =>
+          `<div>${bot.name}: ${
+            bot.ready
+              ? `${bot.ping ?? '—'}ms ping, up ${fmtUptime(bot.uptimeMs)}`
+              : 'connecting…'
+          }</div>`
+      )
+      .join('');
+
+    return;
+  }
+
+  const bot = latestBotsData.find(
+    (item) => item.id === currentBotId()
+  );
+
+  botHealthEl.textContent =
+    bot && bot.ready
+      ? `Ping: ${bot.ping ?? '—'}ms · Uptime: ${fmtUptime(bot.uptimeMs)}`
+      : 'Connecting…';
+}
+
+function updateSliderStateForCurrentBot() {
+  const slider = document.getElementById('volumeSlider');
+
+  if (!slider) {
+    return;
+  }
+
+  slider.min = '0';
+  slider.max = String(VOLUME_MAX_PERCENT);
+  slider.step = '1';
+
+  const isAllBots = currentBotId() === 'all';
+  slider.disabled = isAllBots;
+
+  if (isAllBots) {
+    // The ALL action uses the server's forced maximum profile.
+    syncVolumeDisplay(VOLUME_MAX_PERCENT);
+    return;
+  }
+
+  const bot = latestBotsData.find(
+    (item) => item.id === currentBotId()
+  );
+
+  syncVolumeDisplay(getBotDisplayVolume(bot));
+}
+
+async function refreshStatus() {
+  if (!currentBotId()) {
+    return;
+  }
+
+  if (currentBotId() === 'all') {
+    statusEl.textContent =
+      '"ALL BOTS" selected — actions below apply to every bot.';
+
+    updateSliderStateForCurrentBot();
+    renderHealth();
+    return;
+  }
+
+  try {
+    const bot = latestBotsData.find(
+      (item) => item.id === currentBotId()
+    );
+
+    if (bot) {
+      statusEl.textContent = bot.tag
+        ? `${bot.tag} — ${
+            bot.connected
+              ? `connected (guild ${bot.guildId})`
+              : 'not connected'
+          } — ${bot.soundCount} sound(s) in library${
+            bot.muted ? ' — 🔇 muted' : ''
+          }`
+        : 'Bot is starting…';
+
+      updateSliderStateForCurrentBot();
+
+      const loopToggle = document.getElementById('loopToggle');
+      const amplifyToggle = document.getElementById('amplifyToggle');
+      const bassBoostToggle = document.getElementById('bassBoostToggle');
+      const distortionToggle = document.getElementById('distortionToggle');
+      const playOnJoinToggle = document.getElementById('playOnJoinToggle');
+
+      if (loopToggle) loopToggle.checked = !!bot.loop;
+      if (amplifyToggle) amplifyToggle.checked = !!bot.amplify;
+      if (bassBoostToggle) bassBoostToggle.checked = !!bot.bassBoost;
+      if (distortionToggle) distortionToggle.checked = !!bot.distortion;
+      if (playOnJoinToggle) {
+        playOnJoinToggle.checked = !!bot.playOnJoinSoundId;
+      }
+    }
+
+    renderHealth();
+  } catch {
+    statusEl.textContent = 'Could not reach server.';
+  }
+}
+
+botSelect.addEventListener('change', async () => {
+  await refreshStatus();
+  await loadSounds();
+});
+
+// ---------- channel picker / member preview ----------
+
+document
+  .getElementById('loadChannelsBtn')
+  .addEventListener('click', async () => {
+    const guildId = document
+      .getElementById('guildId')
+      .value
+      .trim();
+
+    const botId =
+      currentBotId() === 'all' ? bots0() : currentBotId();
+
+    if (!guildId) {
+      return toast('Enter a Guild ID first.', false);
+    }
+
+    if (!botId) {
+      return toast('No bot is available yet.', false);
+    }
+
+    try {
+      const data = await api(
+        `/api/channels?botId=${encodeURIComponent(
+          botId
+        )}&guildId=${encodeURIComponent(guildId)}`,
+        {
+          headers: headers(),
+        }
+      );
+
+      const select = document.getElementById('channelSelect');
+      select.innerHTML = '';
+
+      if (!data.channels.length) {
+        select.innerHTML =
+          '<option value="">No voice channels found</option>';
+      } else {
+        data.channels.forEach((channel) => {
+          const option = document.createElement('option');
+          option.value = channel.id;
+          option.textContent = `${channel.name} (${channel.memberCount} in VC)`;
+          select.appendChild(option);
+        });
+      }
+
+      toast(`Loaded ${data.channels.length} voice channel(s).`);
+    } catch (err) {
+      toast(`Could not load channels: ${err.message}`, false);
+      log(`Load channels failed: ${err.message}`, false);
+    }
+  });
+
+document
+  .getElementById('previewMembersBtn')
+  .addEventListener('click', async () => {
+    const membersElement =
+      document.getElementById('membersPreview');
+
+    // Toggle off if it's already showing something.
+    if (membersElement.dataset.open === 'true') {
+      membersElement.innerHTML = '';
+      membersElement.dataset.open = 'false';
+      return;
+    }
+
+    const guildId = document
+      .getElementById('guildId')
+      .value
+      .trim();
+
+    const channelId = document.getElementById('channelSelect').value;
+    const botId =
+      currentBotId() === 'all' ? bots0() : currentBotId();
+
+    if (!guildId || !channelId) {
+      return toast('Pick a server and channel first.', false);
+    }
+
+    if (!botId) {
+      return toast('No bot is available yet.', false);
+    }
+
+    try {
+      const data = await api(
+        `/api/channel-members?botId=${encodeURIComponent(
+          botId
+        )}&guildId=${encodeURIComponent(
+          guildId
+        )}&channelId=${encodeURIComponent(channelId)}`,
+        {
+          headers: headers(),
+        }
+      );
+
+      if (!data.members.length) {
+        membersElement.innerHTML =
+          '<div>No one in that channel right now.</div>';
+      } else {
+        membersElement.innerHTML = data.members
+          .map(
+            (member) =>
+              `<div class="member${
+                member.bot ? ' is-bot' : ''
+              }">${member.tag}${member.bot ? ' 🤖' : ''}</div>`
+          )
+          .join('');
+      }
+      membersElement.dataset.open = 'true';
+    } catch (err) {
+      toast(`Could not preview members: ${err.message}`, false);
+    }
+  });
+
+// ---------- connect ----------
+
+document.getElementById('joinBtn').addEventListener('click', async () => {
+  const guildId = document
+    .getElementById('guildId')
+    .value
+    .trim();
+
+  const channelId = document.getElementById('channelSelect').value;
+
+  if (!guildId || !channelId) {
+    return toast(
+      'Enter a Guild ID and pick a channel first.',
+      false
+    );
+  }
+
+  try {
+    const data = await api('/api/join', {
+      method: 'POST',
+      headers: headers({
+        'Content-Type': 'application/json',
+      }),
+      body: JSON.stringify({
+        botId: currentBotId(),
+        guildId,
+        channelId,
+      }),
+    });
+
+    if (data.results) {
+      logResults(data.results, 'join');
+    } else {
+      toast(`Joined "${data.joined}".`);
+      log(`Joined "${data.joined}".`);
+    }
+  } catch (err) {
+    toast(`Join failed: ${err.message}`, false);
+    log(`Join failed: ${err.message}`, false);
+  } finally {
+    refreshStatus();
+  }
+});
+
+document
+  .getElementById('rejoinBtn')
+  .addEventListener('click', async () => {
+    try {
+      const data = await api('/api/rejoin', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+        }),
+      });
+
+      if (data.results) {
+        logResults(data.results, 'rejoin');
+      } else {
+        toast(`Rejoined "${data.joined}".`);
+        log(`Rejoined "${data.joined}".`);
+      }
+    } catch (err) {
+      toast(`Rejoin failed: ${err.message}`, false);
+      log(`Rejoin failed: ${err.message}`, false);
+    } finally {
+      refreshStatus();
+    }
+  });
+
+document
+  .getElementById('disconnectBtn')
+  .addEventListener('click', async () => {
+    if (
+      currentBotId() === 'all' &&
+      !confirm('Disconnect ALL bots from voice?')
+    ) {
+      return;
+    }
+
+    const guildId = document
+      .getElementById('guildId')
+      .value
+      .trim();
+
+    try {
+      const data = await api('/api/disconnect', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+          guildId,
+        }),
+      });
+
+      if (data.results) {
+        data.results.forEach((result) => {
+          const message = result.wasConnected
+            ? 'disconnected.'
+            : 'was not connected.';
+
+          toast(`${result.name}: ${message}`);
+          log(`${result.name}: ${message}`);
+        });
+      } else {
+        const message = data.wasConnected
+          ? 'Disconnected.'
+          : 'Was not connected.';
+
+        toast(message);
+        log(message);
+      }
+    } catch (err) {
+      toast(`Disconnect failed: ${err.message}`, false);
+    } finally {
+      refreshStatus();
+    }
+  });
+
+// ---------- sound library ----------
+
+async function loadSounds() {
+  const element = document.getElementById('soundList');
+
+  if (currentBotId() === 'all') {
+    element.innerHTML =
+      '<div class="sound-list-empty">Pick a single bot to manage its library (upload still works on ALL).</div>';
+    return;
+  }
+
+  try {
+    const data = await api(
+      `/api/sounds?botId=${encodeURIComponent(currentBotId())}`,
+      {
+        headers: headers(),
+      }
+    );
+
+    if (!data.sounds.length) {
+      element.innerHTML =
+        '<div class="sound-list-empty">No sounds uploaded yet.</div>';
+      selectedSoundId = null;
+      return;
+    }
+
+    if (
+      !data.sounds.some((sound) => sound.id === selectedSoundId)
+    ) {
+      selectedSoundId = data.sounds[0].id;
+    }
+
+    element.innerHTML = data.sounds
+      .map(
+        (sound) => `
+          <div class="sound-item${
+            sound.id === selectedSoundId ? ' selected' : ''
+          }" data-id="${sound.id}">
+            <span class="name">${sound.name}</span>
+            <button data-delete="${sound.id}">delete</button>
+          </div>
+        `
+      )
+      .join('');
+
+    element
+      .querySelectorAll('.sound-item .name')
+      .forEach((nameElement) => {
+        nameElement.addEventListener('click', () => {
+          selectedSoundId =
+            nameElement.parentElement.dataset.id;
+          loadSounds();
+        });
+      });
+
+    element
+      .querySelectorAll('[data-delete]')
+      .forEach((button) => {
+        button.addEventListener('click', async (event) => {
+          event.stopPropagation();
+
+          const soundId = button.dataset.delete;
+
+          if (!confirm('Delete this sound?')) {
+            return;
+          }
+
+          try {
+            await api('/api/sounds/delete', {
+              method: 'POST',
+              headers: headers({
+                'Content-Type': 'application/json',
+              }),
+              body: JSON.stringify({
+                botId: currentBotId(),
+                soundId,
+              }),
+            });
+
+            toast('Sound deleted.');
+            loadSounds();
+          } catch (err) {
+            toast(`Delete failed: ${err.message}`, false);
+          }
+        });
+      });
+  } catch {
+    element.innerHTML =
+      '<div class="sound-list-empty">Could not load library.</div>';
+  }
+}
+
+document
+  .getElementById('uploadBtn')
+  .addEventListener('click', async () => {
+    const fileInput = document.getElementById('soundFile');
+
+    if (!fileInput.files.length) {
+      return toast('Choose a sound file first.', false);
+    }
+
+    const formData = new FormData();
+    formData.append('sound', fileInput.files[0]);
+    formData.append('botId', currentBotId());
+
+    try {
+      const data = await api('/api/sounds/upload', {
+        method: 'POST',
+        headers: headers(),
+        body: formData,
+      });
+
+      if (data.results) {
+        logResults(data.results, 'upload');
+      } else {
+        toast(`Uploaded "${data.sound.name}".`);
+        log(`Uploaded "${data.sound.name}".`);
+      }
+
+      loadSounds();
+    } catch (err) {
+      toast(`Upload failed: ${err.message}`, false);
+    }
+  });
+
+// ---------- volume / loop / play-on-join ----------
+
+const volumeSlider = document.getElementById('volumeSlider');
+const volumeReadout = document.getElementById('volumeReadout');
+
+if (volumeSlider) {
+  volumeSlider.min = '0';
+  volumeSlider.max = String(VOLUME_MAX_PERCENT);
+  volumeSlider.step = '1';
+
+  volumeSlider.addEventListener('input', () => {
+    syncVolumeDisplay(volumeSlider.value);
+  });
+
+  volumeSlider.addEventListener('change', async () => {
+    if (currentBotId() === 'all') {
+      syncVolumeDisplay(VOLUME_MAX_PERCENT);
+      return;
+    }
+
+    try {
+      // IMPORTANT:
+      // Send the 0–5000 slider value directly.
+      // Do not divide by 100 here.
+      const displayVolume = clampPercent(volumeSlider.value);
+
+      const data = await api('/api/volume', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+          volume: displayVolume,
+        }),
+      });
+
+      syncVolumeDisplay(
+        data.displayVolume ?? displayVolume
+      );
+    } catch (err) {
+      toast(`Volume update failed: ${err.message}`, false);
+      refreshStatus();
+    }
+  });
+}
+
+document
+  .getElementById('playOnJoinToggle')
+  .addEventListener('change', async (event) => {
+    if (currentBotId() === 'all') {
+      return;
+    }
+
+    try {
+      await api('/api/play-on-join', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+          soundId: event.target.checked
+            ? selectedSoundId
+            : null,
+        }),
+      });
+
+      toast(
+        event.target.checked
+          ? 'Play-on-join enabled.'
+          : 'Play-on-join disabled.'
+      );
+    } catch (err) {
+      toast(`Failed: ${err.message}`, false);
+    }
+  });
+
+document
+  .getElementById('playBtn')
+  .addEventListener('click', async () => {
+    try {
+      // IMPORTANT:
+      // Send the 0–5000 slider value directly.
+      // Do not divide by 100 here.
+      const displayVolume = clampPercent(
+        volumeSlider ? volumeSlider.value : VOLUME_MAX_PERCENT
+      );
+
+      const data = await api('/api/play', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+          soundId: selectedSoundId,
+          volume: displayVolume,
+          loop: document.getElementById('loopToggle').checked,
+          amplify: document.getElementById('amplifyToggle').checked,
+          bassBoost: document.getElementById('bassBoostToggle').checked,
+          distortion: document.getElementById('distortionToggle').checked,
+        }),
+      });
+
+      if (data.results) {
+        logResults(data.results, 'play');
+      } else {
+        toast('Playing sound.');
+        log('Playing sound.');
+      }
+    } catch (err) {
+      toast(`Play failed: ${err.message}`, false);
+      log(`Play failed: ${err.message}`, false);
+    }
+  });
+
+document
+  .getElementById('stopBtn')
+  .addEventListener('click', async () => {
+    try {
+      await api('/api/stop', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+        }),
+      });
+
+      toast('Stopped.');
+      log('Stopped playback.');
+    } catch (err) {
+      toast(`Stop failed: ${err.message}`, false);
+    }
+  });
+
+// ---------- mute ----------
+
+document
+  .getElementById('muteBotsBtn')
+  .addEventListener('click', async () => {
+    try {
+      const data = await api('/api/mute', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+        }),
+      });
+
+      if (data.results) {
+        logResults(data.results, 'mute');
+      } else {
+        toast('Muted (own audio paused).');
+        log('Muted (own audio paused).');
+      }
+    } catch (err) {
+      toast(`Mute failed: ${err.message}`, false);
+    } finally {
+      refreshStatus();
+    }
+  });
+
+document
+  .getElementById('unmuteBotsBtn')
+  .addEventListener('click', async () => {
+    try {
+      const data = await api('/api/unmute', {
+        method: 'POST',
+        headers: headers({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          botId: currentBotId(),
+        }),
+      });
+
+      if (data.results) {
+        logResults(data.results, 'unmute');
+      } else {
+        toast('Unmuted.');
+        log('Unmuted.');
+      }
+    } catch (err) {
+      toast(`Unmute failed: ${err.message}`, false);
+    } finally {
+      refreshStatus();
+    }
+  });
+
+// ---------- persisted log ----------
+
+async function loadPersistedLogs() {
+  try {
+    const data = await api('/api/logs', {
+      headers: headers(),
+    });
+
+    const seen = new Set(
+      [...logEl.children].map(
+        (node) => node.dataset.logKey || node.textContent
+      )
+    );
+
+    const entries = [...(data.logs || [])].reverse();
+
+    entries.forEach((entry) => {
+      const key = `${entry.time}|${entry.botName}|${
+        entry.message
+      }|${entry.ok ? 'ok' : 'fail'}`;
+
+      if (seen.has(key)) {
+        return;
+      }
+
+      const line = document.createElement('div');
+
+      if (!entry.ok) {
+        line.className = 'fail';
+      }
+
+      line.textContent = `[${new Date(
+        entry.time
+      ).toLocaleTimeString()}] ${entry.botName}: ${
+        entry.message
+      }`;
+
+      line.dataset.logKey = key;
+      logEl.prepend(line);
+      seen.add(key);
+    });
+
+    while (logEl.children.length > 200) {
+      logEl.removeChild(logEl.lastChild);
+    }
+  } catch {
+    // Non-fatal.
+  }
+}
+
+// ---------- logout ----------
+
+document
+  .getElementById('logoutBtn')
+  .addEventListener('click', async () => {
+    try {
+      await api('/api/logout', {
+        method: 'POST',
+      });
+    } catch {
+      // Ignore logout errors.
+    }
+
+    window.location.href = '/login.html';
+  });
+
+// ---------- init ----------
+
+(async function init() {
+  // Ensure the slider is configured before status data arrives.
+  syncVolumeDisplay(VOLUME_MAX_PERCENT);
+
+  await loadBots();
+  await loadPersistedLogs();
+  await refreshStatus();
+  await loadSounds();
+
+  setInterval(refreshStatus, 8000);
+  setInterval(loadBots, 15000);
+  setInterval(loadPersistedLogs, 5000);
+})();

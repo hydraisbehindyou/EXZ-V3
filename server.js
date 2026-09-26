@@ -1,0 +1,886 @@
+require('dotenv').config();
+
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const multer = require('multer');
+const ffmpegPath = require('ffmpeg-static');
+
+const { Client, Intents, Events } = require('discord.js-selfbot-v13');
+const { spawn } = require('child_process');
+
+const {
+  joinVoiceChannel,
+  createAudioPlayer,
+  createAudioResource,
+  entersState,
+  VoiceConnectionStatus,
+  AudioPlayerStatus,
+  StreamType,
+  getVoiceConnection,
+} = require('@discordjs/voice');
+
+process.env.FFMPEG_PATH = ffmpegPath;
+
+const PORT = process.env.PORT || 3000;
+const PANEL_PASSWORD = process.env.PANEL_PASSWORD || 'Umbikkomyre';
+
+function parseTokenConfig(env = process.env) {
+  const normalize = (value) => String(value || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const unique = (items) => Array.from(new Set(items));
+
+  return {
+    botTokens: unique([
+      ...normalize(env.BOT_TOKENS),
+      ...normalize(env.DISCORD_BOT_TOKEN),
+    ]),
+    selfBotTokens: unique([
+      ...normalize(env.SELF_BOT_TOKENS),
+      ...normalize(env.DISCORD_SELF_BOT_TOKEN),
+    ]),
+  };
+}
+
+const { botTokens, selfBotTokens } = parseTokenConfig();
+const tokenEntries = [
+  ...botTokens.map((token, i) => ({ token, kind: 'bot', name: `Bot ${i + 1}` })),
+  ...selfBotTokens.map((token, i) => ({ token, kind: 'selfbot', name: `Self Bot ${i + 1}` })),
+];
+
+if (!tokenEntries.length) {
+  console.error('No bot or self-bot tokens found. Set BOT_TOKENS or SELF_BOT_TOKENS (comma-separated) in .env.');
+  process.exit(1);
+}
+
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const LOG_FILE = path.join(__dirname, 'activity-log.json');
+const SETTINGS_FILE = path.join(__dirname, 'bot-settings.json');
+const MAX_VOLUME = 5000.0; // Extreme volume ceiling (5000%)
+const MAX_LOG_ENTRIES = 500;
+const MAX_RECONNECT_ATTEMPTS = 5;
+
+if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+// ---------- Persisted per-bot settings ----------
+
+let botSettings = {};
+try {
+  if (fs.existsSync(SETTINGS_FILE)) {
+    botSettings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+  }
+} catch (err) {
+  console.error('Could not read bot-settings.json, starting fresh:', err.message);
+  botSettings = {};
+}
+
+function migrateLegacySettings() {
+  for (const [botId, saved] of Object.entries(botSettings)) {
+    if (!saved || typeof saved !== 'object') continue;
+
+    if (typeof saved.volume === 'number') {
+      saved.volume = Math.min(Math.max(saved.volume, 0), MAX_VOLUME);
+    }
+  }
+
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(botSettings, null, 2));
+}
+
+migrateLegacySettings();
+
+function saveSettings() {
+  const sourceBots = (bots && bots.length)
+    ? bots
+    : Object.entries(botSettings).map(([id, saved]) => ({
+        id,
+        volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 1.0,
+        loop: !!saved.loop,
+        bassBoost: !!saved.bassBoost,
+        distortion: !!saved.distortion,
+        amplify: !!saved.amplify,
+        playOnJoinSoundId: saved.playOnJoinSoundId || null,
+      }));
+
+  const out = {};
+  for (const bot of sourceBots) {
+    out[bot.id] = {
+      volume: clampVolume(bot.volume),
+      loop: !!bot.loop,
+      bassBoost: !!bot.bassBoost,
+      distortion: !!bot.distortion,
+      amplify: !!bot.amplify,
+      playOnJoinSoundId: bot.playOnJoinSoundId || null,
+    };
+  }
+  fs.writeFile(SETTINGS_FILE, JSON.stringify(out, null, 2), () => {});
+}
+
+// ---------- Persisted activity log ----------
+
+let activityLog = [];
+try {
+  if (fs.existsSync(LOG_FILE)) {
+    activityLog = JSON.parse(fs.readFileSync(LOG_FILE, 'utf8'));
+  }
+} catch (err) {
+  console.error('Could not read activity log, starting fresh:', err.message);
+  activityLog = [];
+}
+
+function addLog(botName, message, ok = true) {
+  const entry = { time: new Date().toISOString(), botName, message, ok };
+  activityLog.unshift(entry);
+  if (activityLog.length > MAX_LOG_ENTRIES) activityLog.length = MAX_LOG_ENTRIES;
+  fs.writeFile(LOG_FILE, JSON.stringify(activityLog), () => {});
+  console.log(`[${botName}] ${message}`);
+  return entry;
+}
+
+// ---------- Bot registry ----------
+
+let bots = [];
+if (require.main === module) {
+  bots = tokenEntries.map(({ token, kind, name }, i) => {
+    const id = `${kind === 'selfbot' ? 'selfbot' : 'bot'}${i + 1}`;
+    const client = new Client({
+      intents: [Intents.FLAGS.GUILDS, Intents.FLAGS.GUILD_VOICE_STATES],
+    });
+    const player = createAudioPlayer();
+
+    const saved = botSettings[id] || {};
+
+    const bot = {
+      id,
+      name,
+      kind,
+      token,
+      client,
+      player,
+      lastGuildId: null,
+      lastChannelId: null,
+      sounds: [],
+      volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 1.0,
+      loop: !!saved.loop,
+      bassBoost: !!saved.bassBoost,
+      amplify: !!saved.amplify,
+      distortion: !!saved.distortion,
+      playOnJoinSoundId: saved.playOnJoinSoundId || null,
+      manualDisconnect: false,
+      reconnectAttempts: 0,
+      currentSoundId: null,
+      muted: false,
+      ready: false,
+    };
+
+    const dir = botSoundsDir(bot);
+    try {
+      for (const filename of fs.readdirSync(dir)) {
+        const ext = path.extname(filename);
+        const id = path.basename(filename, ext);
+        bot.sounds.push({ id, name: id, filename, ext });
+      }
+    } catch (err) {
+      console.error(`Could not rebuild sound library for ${bot.name}:`, err.message);
+    }
+
+    player.on('error', (err) => addLog(bot.name, `Audio player error: ${err.message}`, false));
+
+    player.on(AudioPlayerStatus.Idle, () => {
+      if (bot.loop && bot.currentSoundId) {
+        playSound(bot, bot.currentSoundId).catch((err) =>
+          addLog(bot.name, `Loop replay failed: ${err.message}`, false)
+        );
+      }
+    });
+
+    client.once('ready', () => {
+      bot.ready = true;
+      addLog(bot.name, `Logged in as ${client.user.tag}`);
+    });
+    client.on('error', (err) => addLog(bot.name, `Client error: ${err.message}`, false));
+
+    client.login(token).catch((err) => addLog(bot.name, `Login failed: ${err.message}`, false));
+
+    return bot;
+  });
+}
+
+function getBot(id) {
+  const bot = bots.find((b) => b.id === id);
+  if (!bot) throw new Error(`Unknown bot id "${id}".`);
+  return bot;
+}
+
+async function ensureBotReady(bot) {
+  if (bot.client.readyAt || bot.ready) return;
+  await Promise.race([
+    new Promise((resolve) => bot.client.once('ready', resolve)),
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error(`Bot ${bot.name} did not become ready in time.`)), 20_000);
+    }),
+  ]);
+}
+
+function botSoundsDir(bot) {
+  const dir = path.join(UPLOADS_DIR, bot.id);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// ---------- Voice helpers ----------
+
+async function joinChannel(bot, guildId, channelId) {
+  await ensureBotReady(bot);
+  const guild = await bot.client.guilds.fetch(guildId);
+  const channel = await guild.channels.fetch(channelId);
+  if (!channel || !isVoiceChannel(channel)) {
+    throw new Error('That channel ID is not a voice or stage channel in that server.');
+  }
+
+  const existing = getVoiceConnection(guildId);
+  if (existing) {
+    existing.destroy();
+  }
+
+  const connection = joinVoiceChannel({
+    channelId: channel.id,
+    guildId: guild.id,
+    adapterCreator: guild.voiceAdapterCreator,
+    selfDeaf: false,
+  });
+
+  try {
+    await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+  } catch (err) {
+    connection.destroy();
+    throw err;
+  }
+  connection.subscribe(bot.player);
+
+  connection.on('error', (err) => {
+    addLog(bot.name, `Voice connection error: ${err.message}`, false);
+  });
+
+  bot.lastGuildId = guildId;
+  bot.lastChannelId = channelId;
+  bot.manualDisconnect = false;
+  bot.reconnectAttempts = 0;
+
+  connection.on(VoiceConnectionStatus.Disconnected, async () => {
+    if (bot.manualDisconnect) return;
+
+    try {
+      await Promise.race([
+        entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
+        entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+      ]);
+    } catch {
+      if (bot.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+        addLog(bot.name, 'Gave up reconnecting after repeated failures.', false);
+        connection.destroy();
+        return;
+      }
+      bot.reconnectAttempts += 1;
+      addLog(bot.name, `Voice connection dropped — reconnect attempt ${bot.reconnectAttempts}...`, false);
+      try {
+        await joinChannel(bot, bot.lastGuildId, bot.lastChannelId);
+        addLog(bot.name, 'Reconnected successfully.');
+      } catch (err) {
+        addLog(bot.name, `Reconnect attempt failed: ${err.message}`, false);
+      }
+    }
+  });
+
+  if (bot.playOnJoinSoundId) {
+    playSound(bot, bot.playOnJoinSoundId).catch((err) =>
+      addLog(bot.name, `Play-on-join failed: ${err.message}`, false)
+    );
+  }
+
+  return channel;
+}
+
+function disconnect(bot, explicitGuildId) {
+  bot.manualDisconnect = true;
+  const guildId = bot.lastGuildId || explicitGuildId;
+  const connection = getVoiceConnection(guildId || undefined);
+  if (connection) {
+    connection.destroy();
+    return true;
+  }
+  return false;
+}
+
+async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOverride, distortionOverride, amplifyOverride) {
+  await ensureBotReady(bot);
+
+  const sound = bot.sounds.find((s) => s.id === soundId);
+  if (!sound) throw new Error('That sound was not found in this bot\'s library.');
+
+  const filePath = path.join(botSoundsDir(bot), sound.filename);
+  if (!fs.existsSync(filePath)) throw new Error('Sound file is missing on disk.');
+
+  if (typeof volumeOverride === 'number') bot.volume = clampVolume(volumeOverride);
+  if (typeof loopOverride === 'boolean') bot.loop = loopOverride;
+  if (typeof bassBoostOverride === 'boolean') bot.bassBoost = bassBoostOverride;
+  if (typeof distortionOverride === 'boolean') bot.distortion = distortionOverride;
+  if (typeof amplifyOverride === 'boolean') bot.amplify = amplifyOverride;
+
+  bot.currentSoundId = soundId;
+  saveSettings();
+
+  const connection = getVoiceConnection(bot.lastGuildId || undefined);
+  if (!connection) {
+    throw new Error('Join a voice channel before trying to play music.');
+  }
+
+  const resource = createFilteredResource(filePath, bot);
+
+  const finalVolume = Math.min(Math.max(bot.volume, 0), MAX_VOLUME / 100);
+  resource.volume.setVolume(finalVolume);
+
+  bot.player.play(resource);
+  await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
+}
+
+function buildAudioFilters(bot) {
+  const filters = [
+    // Maximum insane raw volume push (75dB)
+    'volume=75dB',
+    // Dynamic compressor to squash the extreme peaks so it doesn't break Discord entirely
+    'acompressor=threshold=-12dB:ratio=4:attack=5:release=50',
+    // Brickwall peak limiter to keep it massively loud and heavily pinned
+    'alimiter=limit=0.98:attack=2:release=20:level=enabled',
+  ];
+
+  // Deep, hard-hitting heavy bass boost
+  if (bot.bassBoost) {
+    filters.push('bass=g=12:f=100:w=0.6');
+  }
+
+  // Optional heavy distortion / audio crunch (disturbance) if enabled
+  if (bot.distortion) {
+    filters.push('acrusher=bits=8:mode=log:aa=1');
+  }
+
+  // Crisp treble extension for maximum sharpness
+  filters.push('treble=g=6');
+
+  return filters;
+}
+
+function createFilteredResource(filePath, bot) {
+  const filters = buildAudioFilters(bot);
+
+  const ffmpegProcess = spawn(
+    ffmpegPath,
+    [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-nostdin',
+
+      '-i',
+      filePath,
+
+      '-map',
+      '0:a:0',
+      '-vn',
+      '-sn',
+      '-dn',
+
+      '-af',
+      filters.join(','),
+
+      '-ac',
+      '2',
+      '-ar',
+      '48000',
+      '-c:a',
+      'pcm_s16le',
+      '-f',
+      's16le',
+      'pipe:1',
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
+
+  ffmpegProcess.stderr.on('data', (chunk) => {
+    const message = chunk.toString().trim();
+    if (message) {
+      console.error(`[ffmpeg:${bot.name}] ${message}`);
+    }
+  });
+
+  ffmpegProcess.stdout.on('error', (err) => {
+    if (err.code !== 'EPIPE') {
+      addLog(bot.name, `FFmpeg output pipe error: ${err.message}`, false);
+    }
+  });
+
+  ffmpegProcess.on('error', (err) => {
+    if (err.code !== 'EPIPE') {
+      addLog(bot.name, `FFmpeg process error: ${err.message}`, false);
+    }
+  });
+
+  ffmpegProcess.on('close', (code, signal) => {
+    const expectedStop =
+      signal === 'SIGTERM' ||
+      signal === 'SIGKILL' ||
+      code === 4294967274 ||
+      code === -22;
+
+    if (code !== 0 && !expectedStop) {
+      console.error(`[ffmpeg:${bot.name}] exited with code ${code}, signal ${signal}`);
+    }
+  });
+
+  return createAudioResource(ffmpegProcess.stdout, {
+    inputType: StreamType.Raw,
+    inlineVolume: true,
+  });
+}
+
+function stopSound(bot) {
+  bot.loop = false;
+  return bot.player.stop();
+}
+
+function clampVolume(v) {
+  const n = Number(v);
+  if (Number.isNaN(n) || n < 0) return 0;
+  if (n > MAX_VOLUME) return MAX_VOLUME;
+  return n;
+}
+
+function isVoiceChannel(channel) {
+  if (!channel) return false;
+  if (typeof channel.isVoiceBased === 'function') return channel.isVoiceBased();
+  if (typeof channel.isVoice === 'function') return channel.isVoice();
+  return channel.type === 2 || channel.type === 13;
+}
+
+function selfMute(bot) {
+  bot.muted = true;
+  return bot.player.pause(true);
+}
+
+function selfUnmute(bot) {
+  bot.muted = false;
+  return bot.player.unpause();
+}
+
+// ---------- Web panel ----------
+
+const app = express();
+app.use(express.json());
+app.use(cookieParser());
+
+const sessions = new Set();
+
+app.post('/api/login', (req, res) => {
+  const { password } = req.body || {};
+  if (password !== PANEL_PASSWORD) {
+    return res.status(401).json({ error: 'Incorrect password.' });
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.add(token);
+  res.cookie('panel_session', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/logout', (req, res) => {
+  const token = req.cookies.panel_session;
+  if (token) sessions.delete(token);
+  res.clearCookie('panel_session');
+  res.json({ ok: true });
+});
+
+app.use((req, res, next) => {
+  const publicPaths = ['/login.html', '/api/login', '/bg.png', '/mascot.png'];
+  if (publicPaths.includes(req.path)) return next();
+  const token = req.cookies.panel_session;
+  if (token && sessions.has(token)) return next();
+  if (req.path.startsWith('/api/')) {
+    return res.status(401).json({ error: 'Not logged in.' });
+  }
+  return res.redirect('/login.html');
+});
+
+app.use(express.static(path.join(__dirname, 'public')));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
+function saveSoundForBot(bot, file) {
+  const ext = path.extname(file.originalname) || '.mp3';
+  const id = `s${Date.now()}${Math.round(Math.random() * 1e4)}`;
+  const filename = `${id}${ext}`;
+  fs.writeFileSync(path.join(botSoundsDir(bot), filename), file.buffer);
+  const name = path.basename(file.originalname, ext) || filename;
+  const sound = { id, name, filename, ext };
+  bot.sounds.push(sound);
+  return sound;
+}
+
+app.get('/api/bots', (req, res) => {
+  res.json({
+    bots: bots.map((b) => {
+      const connection = getVoiceConnection(b.lastGuildId || undefined);
+      return {
+        id: b.id,
+        name: b.name,
+        tag: b.client.user ? b.client.user.tag : null,
+        ready: !!b.client.user,
+        ping: b.client.ws ? b.client.ws.ping : null,
+        uptimeMs: b.client.readyAt ? Date.now() - b.client.readyAt.getTime() : null,
+        connected: !!connection,
+        guildId: b.lastGuildId,
+        channelId: b.lastChannelId,
+        volume: b.volume,
+        loop: b.loop,
+        bassBoost: b.bassBoost,
+        distortion: b.distortion,
+        amplify: b.amplify,
+        muted: b.muted,
+        playOnJoinSoundId: b.playOnJoinSoundId,
+        soundCount: b.sounds.length,
+      };
+    }),
+  });
+});
+
+app.get('/api/logs', (req, res) => {
+  res.json({ logs: activityLog.slice(0, 200) });
+});
+
+app.get('/api/channels', async (req, res) => {
+  const { botId, guildId } = req.query;
+  try {
+    const bot = getBot(botId);
+    const guild = await bot.client.guilds.fetch(guildId);
+    const channels = await guild.channels.fetch();
+    const voice = [...channels.values()]
+      .filter((c) => isVoiceChannel(c))
+      .map((c) => ({ id: c.id, name: c.name, memberCount: c.members.size }));
+    res.json({ channels: voice });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/channel-members', async (req, res) => {
+  const { botId, guildId, channelId } = req.query;
+  try {
+    const bot = getBot(botId);
+    const guild = await bot.client.guilds.fetch(guildId);
+    const channel = await guild.channels.fetch(channelId);
+    if (!isVoiceChannel(channel)) throw new Error('Not a voice channel.');
+    const members = [...channel.members.values()].map((m) => ({
+      id: m.id, tag: m.user.tag, bot: m.user.bot,
+    }));
+    res.json({ members });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/join', async (req, res) => {
+  const { botId, guildId, channelId } = req.body;
+  if (!botId || !guildId || !channelId) {
+    return res.status(400).json({ error: 'botId, guildId and channelId are required.' });
+  }
+  if (botId === 'all') {
+    const results = [];
+    const targets = bots.filter((b) => b.kind === 'selfbot');
+    for (const bot of targets) {
+      try {
+        bot.volume = 50.0;
+        bot.amplify = true;
+        bot.bassBoost = true;
+        bot.distortion = true; // Enable disturbance by default
+        saveSettings();
+
+        const channel = await joinChannel(bot, guildId, channelId);
+        addLog(bot.name, `Joined "${channel.name}".`);
+        results.push({ botId: bot.id, name: bot.name, ok: true, joined: channel.name });
+      } catch (err) {
+        addLog(bot.name, `Join failed: ${err.message}`, false);
+        results.push({ botId: bot.id, name: bot.name, ok: false, error: err.message });
+      }
+    }
+    return res.json({ ok: true, results });
+  }
+  try {
+    const bot = getBot(botId);
+    const channel = await joinChannel(bot, guildId, channelId);
+    addLog(bot.name, `Joined "${channel.name}".`);
+    res.json({ ok: true, joined: channel.name });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/rejoin', async (req, res) => {
+  const { botId } = req.body;
+  if (botId === 'all') {
+    const results = [];
+    const targets = bots.filter((b) => b.kind === 'selfbot');
+    for (const bot of targets) {
+      if (!bot.lastGuildId || !bot.lastChannelId) {
+        results.push({ botId: bot.id, name: bot.name, ok: false, error: 'No previous channel.' });
+        continue;
+      }
+      try {
+        bot.volume = 50.0;
+        bot.amplify = true;
+        bot.bassBoost = true;
+        bot.distortion = true;
+        saveSettings();
+
+        const channel = await joinChannel(bot, bot.lastGuildId, bot.lastChannelId);
+        addLog(bot.name, `Rejoined "${channel.name}".`);
+        results.push({ botId: bot.id, name: bot.name, ok: true, joined: channel.name });
+      } catch (err) {
+        addLog(bot.name, `Rejoin failed: ${err.message}`, false);
+        results.push({ botId: bot.id, name: bot.name, ok: false, error: err.message });
+      }
+    }
+    return res.json({ ok: true, results });
+  }
+  try {
+    const bot = getBot(botId);
+    if (!bot.lastGuildId || !bot.lastChannelId) {
+      return res.status(400).json({ error: 'No previous channel to rejoin. Join one first.' });
+    }
+    const channel = await joinChannel(bot, bot.lastGuildId, bot.lastChannelId);
+    addLog(bot.name, `Rejoined "${channel.name}".`);
+    res.json({ ok: true, joined: channel.name });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/disconnect', (req, res) => {
+  const { botId, guildId } = req.body;
+  if (botId === 'all') {
+    const results = bots.map((bot) => {
+      const was = disconnect(bot, guildId);
+      addLog(bot.name, was ? 'Disconnected.' : 'Was not connected.');
+      return { botId: bot.id, name: bot.name, wasConnected: was };
+    });
+    return res.json({ ok: true, results });
+  }
+  try {
+    const bot = getBot(botId);
+    const was = disconnect(bot, guildId);
+    addLog(bot.name, was ? 'Disconnected.' : 'Was not connected.');
+    res.json({ ok: true, wasConnected: was });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/sounds', (req, res) => {
+  try {
+    const bot = getBot(req.query.botId);
+    res.json({ sounds: bot.sounds });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sounds/upload', upload.single('sound'), (req, res) => {
+  const { botId } = req.body;
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "sound").' });
+
+  const targets = botId === 'all' ? bots : (() => { try { return [getBot(botId)]; } catch { return null; } })();
+  if (!targets) return res.status(400).json({ error: `Unknown bot id "${botId}".` });
+
+  const results = targets.map((bot) => {
+    try {
+      const sound = saveSoundForBot(bot, req.file);
+      addLog(bot.name, `Added "${sound.name}" to sound library.`);
+      return { botId: bot.id, name: bot.name, ok: true, sound };
+    } catch (err) {
+      return { botId: bot.id, name: bot.name, ok: false, error: err.message };
+    }
+  });
+
+  if (botId === 'all') res.json({ ok: true, results });
+  else res.json({ ok: true, sound: results[0].sound });
+});
+
+app.post('/api/sounds/delete', (req, res) => {
+  const { botId, soundId } = req.body;
+  try {
+    const bot = getBot(botId);
+    const idx = bot.sounds.findIndex((s) => s.id === soundId);
+    if (idx === -1) return res.status(404).json({ error: 'Sound not found.' });
+    const [sound] = bot.sounds.splice(idx, 1);
+    const filePath = path.join(botSoundsDir(bot), sound.filename);
+    fs.unlink(filePath, () => {});
+    if (bot.playOnJoinSoundId === soundId) {
+      bot.playOnJoinSoundId = null;
+      saveSettings();
+    }
+    addLog(bot.name, `Removed "${sound.name}" from sound library.`);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/play', async (req, res) => {
+  const { botId, soundId, volume, loop, bassBoost, distortion, amplify } = req.body;
+
+  if (botId === 'all') {
+    const results = [];
+    const targets = bots.filter((b) => b.kind === 'selfbot');
+
+    for (const bot of targets) {
+      const targetSoundId = soundId || bot.currentSoundId || (bot.sounds[0] && bot.sounds[0].id);
+      try {
+        await playSound(bot, targetSoundId, 50.0, loop, true, true, true);
+        addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume * 100)}% volume`);
+        results.push({ botId: bot.id, name: bot.name, ok: true });
+      } catch (err) {
+        addLog(bot.name, `Play failed: ${err.message}`, false);
+        results.push({ botId: bot.id, name: bot.name, ok: false, error: err.message });
+      }
+    }
+    return res.json({ ok: true, results });
+  }
+
+  try {
+    const bot = getBot(botId);
+    const targetSoundId = soundId || bot.currentSoundId || (bot.sounds[0] && bot.sounds[0].id);
+    if (!targetSoundId) throw new Error('No sound selected and none uploaded yet.');
+
+    await playSound(bot, targetSoundId, volume, loop, bassBoost, distortion, amplify);
+
+    addLog(
+      bot.name,
+      `Playing at ${Math.round(bot.volume * 100)}% volume${bot.loop ? ' (looping)' : ''}${bot.bassBoost ? ' [HEAVY BASS]' : ''}${bot.distortion ? ' [DISTURBANCE/CRUNCH]' : ''} [EXTREME LOUD].`
+    );
+
+    res.json({
+      ok: true,
+      volume: bot.volume,
+      loop: bot.loop,
+      bassBoost: bot.bassBoost,
+      distortion: bot.distortion,
+      amplify: bot.amplify,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/stop', (req, res) => {
+  const { botId } = req.body;
+  if (botId === 'all') {
+    bots.forEach((bot) => {
+      stopSound(bot);
+      addLog(bot.name, 'Stopped playback.');
+    });
+    return res.json({ ok: true });
+  }
+  try {
+    const bot = getBot(botId);
+    stopSound(bot);
+    addLog(bot.name, 'Stopped playback.');
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/volume', (req, res) => {
+  const { botId, volume } = req.body;
+  try {
+    const bot = getBot(botId);
+    bot.volume = clampVolume(volume);
+    saveSettings();
+    addLog(bot.name, `Volume set to ${Math.round(bot.volume * 100)}%.`);
+    res.json({ ok: true, volume: bot.volume });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/play-on-join', (req, res) => {
+  const { botId, soundId } = req.body;
+  try {
+    const bot = getBot(botId);
+    bot.playOnJoinSoundId = soundId || null;
+    saveSettings();
+    addLog(bot.name, soundId ? 'Play-on-join enabled.' : 'Play-on-join disabled.');
+    res.json({ ok: true, playOnJoinSoundId: bot.playOnJoinSoundId });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/mute', (req, res) => {
+  const { botId } = req.body;
+  if (botId === 'all') {
+    const results = bots.map((bot) => {
+      selfMute(bot);
+      addLog(bot.name, 'Self-muted (paused own audio output).');
+      return { botId: bot.id, name: bot.name, ok: true };
+    });
+    return res.json({ ok: true, results });
+  }
+  try {
+    const bot = getBot(botId);
+    selfMute(bot);
+    addLog(bot.name, 'Self-muted (paused own audio output).');
+    res.json({ ok: true, muted: bot.muted });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/unmute', (req, res) => {
+  const { botId } = req.body;
+  if (botId === 'all') {
+    const results = bots.map((bot) => {
+      selfUnmute(bot);
+      addLog(bot.name, 'Unmuted.');
+      return { botId: bot.id, name: bot.name, ok: true };
+    });
+    return res.json({ ok: true, results });
+  }
+  try {
+    const bot = getBot(botId);
+    selfUnmute(bot);
+    addLog(bot.name, 'Unmuted.');
+    res.json({ ok: true, muted: bot.muted });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Web panel running at http://localhost:${PORT}`);
+    console.log(`Loaded ${bots.length} bot(s): ${bots.map((b) => b.name).join(', ')}`);
+  });
+}
+
+module.exports = { buildAudioFilters, parseTokenConfig, isVoiceChannel };
