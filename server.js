@@ -242,7 +242,7 @@ async function joinChannel(bot, guildId, channelId) {
     throw new Error('That channel ID is not a voice or stage channel in that server.');
   }
 
-  const existing = getVoiceConnection(guildId);
+  const existing = getVoiceConnection(guildId, bot.id);
   if (existing) {
     existing.destroy();
   }
@@ -252,6 +252,7 @@ async function joinChannel(bot, guildId, channelId) {
     guildId: guild.id,
     adapterCreator: guild.voiceAdapterCreator,
     selfDeaf: false,
+    group: bot.id,
   });
 
   try {
@@ -308,7 +309,7 @@ async function joinChannel(bot, guildId, channelId) {
 function disconnect(bot, explicitGuildId) {
   bot.manualDisconnect = true;
   const guildId = bot.lastGuildId || explicitGuildId;
-  const connection = getVoiceConnection(guildId || undefined);
+  const connection = getVoiceConnection(guildId || undefined, bot.id);
   if (connection) {
     connection.destroy();
     return true;
@@ -334,7 +335,7 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
   bot.currentSoundId = soundId;
   saveSettings();
 
-  const connection = getVoiceConnection(bot.lastGuildId || undefined);
+  const connection = getVoiceConnection(bot.lastGuildId || undefined, bot.id);
   if (!connection) {
     throw new Error('Join a voice channel before trying to play music.');
   }
@@ -540,7 +541,7 @@ function saveSoundForBot(bot, file) {
 app.get('/api/bots', (req, res) => {
   res.json({
     bots: bots.map((b) => {
-      const connection = getVoiceConnection(b.lastGuildId || undefined);
+      const connection = getVoiceConnection(b.lastGuildId || undefined, b.id);
       return {
         id: b.id,
         name: b.name,
