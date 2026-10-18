@@ -7,7 +7,6 @@ const toastHost = document.getElementById('toastHost');
 let selectedSoundId = null;
 let latestBotsData = [];
 
-// The slider is a display range from 0% to 5000%.
 const VOLUME_MAX_PERCENT = 5000;
 
 function headers(extra = {}) {
@@ -57,8 +56,6 @@ async function api(path, options = {}) {
   return data;
 }
 
-// ---------- theme ----------
-
 const themeToggle = document.getElementById('themeToggle');
 
 function applyTheme(theme) {
@@ -83,8 +80,6 @@ if (themeToggle) {
     applyTheme(next);
   });
 }
-
-// ---------- toasts ----------
 
 function toast(message, ok = true) {
   const el = document.createElement('div');
@@ -120,8 +115,6 @@ function log(msg, ok = true) {
     logEl.removeChild(logEl.lastChild);
   }
 }
-
-// ---------- helpers ----------
 
 function currentBotId() {
   return botSelect.value;
@@ -167,19 +160,15 @@ function fmtUptime(ms) {
   return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-// Converts server data into the slider's 0–5000 display value.
 function getBotDisplayVolume(bot) {
   if (!bot) {
     return 0;
   }
 
-  // Preferred value returned by the corrected server.
   if (Number.isFinite(Number(bot.displayVolume))) {
     return clampPercent(bot.displayVolume);
   }
 
-  // Compatibility with older server responses where b.volume was internal
-  // 0–1.5 and the maximum internal value represented 5000%.
   const internalVolume = Number(bot.volume);
 
   if (!Number.isFinite(internalVolume)) {
@@ -188,8 +177,6 @@ function getBotDisplayVolume(bot) {
 
   return clampPercent((internalVolume / 1.5) * VOLUME_MAX_PERCENT);
 }
-
-// ---------- bot list / status ----------
 
 async function loadBots() {
   try {
@@ -273,7 +260,6 @@ function updateSliderStateForCurrentBot() {
   slider.disabled = isAllBots;
 
   if (isAllBots) {
-    // The ALL action uses the server's forced maximum profile.
     syncVolumeDisplay(VOLUME_MAX_PERCENT);
     return;
   }
@@ -343,8 +329,6 @@ botSelect.addEventListener('change', async () => {
   await loadSounds();
 });
 
-// ---------- channel picker / member preview ----------
-
 document
   .getElementById('loadChannelsBtn')
   .addEventListener('click', async () => {
@@ -402,7 +386,6 @@ document
     const membersElement =
       document.getElementById('membersPreview');
 
-    // Toggle off if it's already showing something.
     if (membersElement.dataset.open === 'true') {
       membersElement.innerHTML = '';
       membersElement.dataset.open = 'false';
@@ -456,8 +439,6 @@ document
       toast(`Could not preview members: ${err.message}`, false);
     }
   });
-
-// ---------- connect ----------
 
 document.getElementById('joinBtn').addEventListener('click', async () => {
   const guildId = document
@@ -580,16 +561,8 @@ document
     }
   });
 
-// ---------- sound library ----------
-
 async function loadSounds() {
   const element = document.getElementById('soundList');
-
-  if (currentBotId() === 'all') {
-    element.innerHTML =
-      '<div class="sound-list-empty">Pick a single bot to manage its library (upload still works on ALL).</div>';
-    return;
-  }
 
   try {
     const data = await api(
@@ -705,8 +678,6 @@ document
     }
   });
 
-// ---------- volume / loop / play-on-join ----------
-
 const volumeSlider = document.getElementById('volumeSlider');
 const volumeReadout = document.getElementById('volumeReadout');
 
@@ -726,9 +697,6 @@ if (volumeSlider) {
     }
 
     try {
-      // IMPORTANT:
-      // Send the 0–5000 slider value directly.
-      // Do not divide by 100 here.
       const displayVolume = clampPercent(volumeSlider.value);
 
       const data = await api('/api/volume', {
@@ -787,9 +755,6 @@ document
   .getElementById('playBtn')
   .addEventListener('click', async () => {
     try {
-      // IMPORTANT:
-      // Send the 0–5000 slider value directly.
-      // Do not divide by 100 here.
       const displayVolume = clampPercent(
         volumeSlider ? volumeSlider.value : VOLUME_MAX_PERCENT
       );
@@ -842,8 +807,6 @@ document
       toast(`Stop failed: ${err.message}`, false);
     }
   });
-
-// ---------- mute ----------
 
 document
   .getElementById('muteBotsBtn')
@@ -899,8 +862,6 @@ document
     }
   });
 
-// ---------- persisted log ----------
-
 async function loadPersistedLogs() {
   try {
     const data = await api('/api/logs', {
@@ -949,8 +910,6 @@ async function loadPersistedLogs() {
   }
 }
 
-// ---------- logout ----------
-
 document
   .getElementById('logoutBtn')
   .addEventListener('click', async () => {
@@ -965,10 +924,7 @@ document
     window.location.href = '/login.html';
   });
 
-// ---------- init ----------
-
 (async function init() {
-  // Ensure the slider is configured before status data arrives.
   syncVolumeDisplay(VOLUME_MAX_PERCENT);
 
   await loadBots();
