@@ -59,6 +59,7 @@ if (!tokenEntries.length) {
 }
 
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const ALL_SOUNDS_DIR = path.join(UPLOADS_DIR, 'all');
 const LOG_FILE = path.join(__dirname, 'activity-log.json');
 const SETTINGS_FILE = path.join(__dirname, 'bot-settings.json');
 const MAX_VOLUME = 5000.0; // Extreme volume ceiling (5000%)
@@ -66,6 +67,22 @@ const MAX_LOG_ENTRIES = 500;
 const MAX_RECONNECT_ATTEMPTS = 5;
 
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+if (!fs.existsSync(ALL_SOUNDS_DIR)) fs.mkdirSync(ALL_SOUNDS_DIR, { recursive: true });
+
+let allSounds = [];
+function loadAllSounds() {
+  allSounds = [];
+  try {
+    for (const filename of fs.readdirSync(ALL_SOUNDS_DIR)) {
+      const ext = path.extname(filename);
+      const id = path.basename(filename, ext);
+      allSounds.push({ id, name: id, filename, ext });
+    }
+  } catch (err) {
+    console.error('Could not rebuild the shared "All Bots" library:', err.message);
+  }
+}
+loadAllSounds();
 
 // ---------- Persisted per-bot settings ----------
 
@@ -317,13 +334,17 @@ function disconnect(bot, explicitGuildId) {
   return false;
 }
 
-async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOverride, distortionOverride, amplifyOverride) {
+async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOverride, distortionOverride, amplifyOverride, useSharedLibrary) {
   await ensureBotReady(bot);
 
-  const sound = bot.sounds.find((s) => s.id === soundId);
-  if (!sound) throw new Error('That sound was not found in this bot\'s library.');
+  const sound = useSharedLibrary
+    ? allSounds.find((s) => s.id === soundId)
+    : bot.sounds.find((s) => s.id === soundId);
+  if (!sound) throw new Error('That sound was not found in the sound library.');
 
-  const filePath = path.join(botSoundsDir(bot), sound.filename);
+  const filePath = useSharedLibrary
+    ? path.join(ALL_SOUNDS_DIR, sound.filename)
+    : path.join(botSoundsDir(bot), sound.filename);
   if (!fs.existsSync(filePath)) throw new Error('Sound file is missing on disk.');
 
   if (typeof volumeOverride === 'number') bot.volume = clampVolume(volumeOverride);
@@ -527,6 +548,17 @@ const upload = multer({
   limits: { fileSize: 25 * 1024 * 1024 },
 });
 
+function saveSoundForAll(file) {
+  const ext = path.extname(file.originalname) || '.mp3';
+  const id = `s${Date.now()}${Math.round(Math.random() * 1e4)}`;
+  const filename = `${id}${ext}`;
+  fs.writeFileSync(path.join(ALL_SOUNDS_DIR, filename), file.buffer);
+  const name = path.basename(file.originalname, ext) || filename;
+  const sound = { id, name, filename, ext };
+  allSounds.push(sound);
+  return sound;
+}
+
 function saveSoundForBot(bot, file) {
   const ext = path.extname(file.originalname) || '.mp3';
   const id = `s${Date.now()}${Math.round(Math.random() * 1e4)}`;
@@ -697,8 +729,12 @@ app.post('/api/disconnect', (req, res) => {
 });
 
 app.get('/api/sounds', (req, res) => {
+  const { botId } = req.query;
+  if (botId === 'all') {
+    return res.json({ sounds: allSounds });
+  }
   try {
-    const bot = getBot(req.query.botId);
+    const bot = getBot(botId);
     res.json({ sounds: bot.sounds });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -709,25 +745,38 @@ app.post('/api/sounds/upload', upload.single('sound'), (req, res) => {
   const { botId } = req.body;
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "sound").' });
 
-  const targets = botId === 'all' ? bots : (() => { try { return [getBot(botId)]; } catch { return null; } })();
-  if (!targets) return res.status(400).json({ error: `Unknown bot id "${botId}".` });
-
-  const results = targets.map((bot) => {
+  if (botId === 'all') {
     try {
-      const sound = saveSoundForBot(bot, req.file);
-      addLog(bot.name, `Added "${sound.name}" to sound library.`);
-      return { botId: bot.id, name: bot.name, ok: true, sound };
+      const sound = saveSoundForAll(req.file);
+      addLog('All Bots', `Added "${sound.name}" to the shared All Bots library.`);
+      return res.json({ ok: true, sound });
     } catch (err) {
-      return { botId: bot.id, name: bot.name, ok: false, error: err.message };
+      return res.status(500).json({ error: err.message });
     }
-  });
+  }
 
-  if (botId === 'all') res.json({ ok: true, results });
-  else res.json({ ok: true, sound: results[0].sound });
+  try {
+    const bot = getBot(botId);
+    const sound = saveSoundForBot(bot, req.file);
+    addLog(bot.name, `Added "${sound.name}" to sound library.`);
+    res.json({ ok: true, sound });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.post('/api/sounds/delete', (req, res) => {
   const { botId, soundId } = req.body;
+
+  if (botId === 'all') {
+    const idx = allSounds.findIndex((s) => s.id === soundId);
+    if (idx === -1) return res.status(404).json({ error: 'Sound not found.' });
+    const [sound] = allSounds.splice(idx, 1);
+    fs.unlink(path.join(ALL_SOUNDS_DIR, sound.filename), () => {});
+    addLog('All Bots', `Removed "${sound.name}" from the shared All Bots library.`);
+    return res.json({ ok: true });
+  }
+
   try {
     const bot = getBot(botId);
     const idx = bot.sounds.findIndex((s) => s.id === soundId);
@@ -752,11 +801,15 @@ app.post('/api/play', async (req, res) => {
   if (botId === 'all') {
     const results = [];
     const targets = bots.filter((b) => b.kind === 'selfbot');
+    const targetSoundId = soundId || (allSounds[0] && allSounds[0].id);
+
+    if (!targetSoundId) {
+      return res.status(400).json({ error: 'No sound selected and the "All Bots" library is empty.' });
+    }
 
     for (const bot of targets) {
-      const targetSoundId = soundId || bot.currentSoundId || (bot.sounds[0] && bot.sounds[0].id);
       try {
-        await playSound(bot, targetSoundId, 50.0, loop, true, true, true);
+        await playSound(bot, targetSoundId, 50.0, loop, true, true, true, true);
         addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume * 100)}% volume`);
         results.push({ botId: bot.id, name: bot.name, ok: true });
       } catch (err) {
@@ -772,7 +825,7 @@ app.post('/api/play', async (req, res) => {
     const targetSoundId = soundId || bot.currentSoundId || (bot.sounds[0] && bot.sounds[0].id);
     if (!targetSoundId) throw new Error('No sound selected and none uploaded yet.');
 
-    await playSound(bot, targetSoundId, volume, loop, bassBoost, distortion, amplify);
+    await playSound(bot, targetSoundId, volume, loop, bassBoost, distortion, amplify, false);
 
     addLog(
       bot.name,
