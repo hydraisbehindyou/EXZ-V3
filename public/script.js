@@ -175,7 +175,7 @@ function getBotDisplayVolume(bot) {
     return 0;
   }
 
-  return clampPercent((internalVolume / 1.5) * VOLUME_MAX_PERCENT);
+  return clampPercent(internalVolume);
 }
 
 async function loadBots() {

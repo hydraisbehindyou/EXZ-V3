@@ -25,7 +25,15 @@ const {
 process.env.FFMPEG_PATH = ffmpegPath;
 
 const PORT = process.env.PORT || 3000;
-const PANEL_PASSWORD = process.env.PANEL_PASSWORD || 'Umbikkomyre';
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : __dirname;
+
+// Never fall back to a hard-coded password on a public deployment: generate a
+// random one per boot and print it to the logs when PANEL_PASSWORD is missing.
+const PANEL_PASSWORD = process.env.PANEL_PASSWORD || (() => {
+  const generated = crypto.randomBytes(9).toString('base64url');
+  console.warn(`PANEL_PASSWORD is not set — generated temporary password for this run: ${generated}`);
+  return generated;
+})();
 
 function parseTokenConfig(env = process.env) {
   const normalize = (value) => String(value || '')
@@ -58,10 +66,10 @@ if (!tokenEntries.length) {
   process.exit(1);
 }
 
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const ALL_SOUNDS_DIR = path.join(UPLOADS_DIR, 'all');
-const LOG_FILE = path.join(__dirname, 'activity-log.json');
-const SETTINGS_FILE = path.join(__dirname, 'bot-settings.json');
+const LOG_FILE = path.join(DATA_DIR, 'activity-log.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'bot-settings.json');
 const MAX_VOLUME = 5000.0; // Extreme volume ceiling (5000%)
 const MAX_LOG_ENTRIES = 500;
 const MAX_RECONNECT_ATTEMPTS = 5;
@@ -115,7 +123,7 @@ function saveSettings() {
     ? bots
     : Object.entries(botSettings).map(([id, saved]) => ({
         id,
-        volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 1.0,
+        volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 100,
         loop: !!saved.loop,
         bassBoost: !!saved.bassBoost,
         distortion: !!saved.distortion,
@@ -181,7 +189,7 @@ if (require.main === module) {
       lastGuildId: null,
       lastChannelId: null,
       sounds: [],
-      volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 1.0,
+      volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 100,
       loop: !!saved.loop,
       bassBoost: !!saved.bassBoost,
       amplify: !!saved.amplify,
@@ -363,7 +371,8 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
 
   const resource = createFilteredResource(filePath, bot);
 
-  const finalVolume = Math.min(Math.max(bot.volume, 0), MAX_VOLUME / 100);
+  // bot.volume is a percentage (0–5000); @discordjs/voice expects a linear factor (0–50).
+  const finalVolume = clampVolume(bot.volume) / 100;
   resource.volume.setVolume(finalVolume);
 
   bot.player.play(resource);
@@ -503,10 +512,16 @@ function selfUnmute(bot) {
 // ---------- Web panel ----------
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json());
 app.use(cookieParser());
 
 const sessions = new Set();
+
+// Unauthenticated liveness probe for Railway / uptime monitors.
+app.get('/healthz', (req, res) => {
+  res.json({ ok: true, bots: bots.length });
+});
 
 app.post('/api/login', (req, res) => {
   const { password } = req.body || {};
@@ -518,6 +533,7 @@ app.post('/api/login', (req, res) => {
   res.cookie('panel_session', token, {
     httpOnly: true,
     sameSite: 'lax',
+    secure: req.secure,
     maxAge: 30 * 24 * 60 * 60 * 1000,
   });
   res.json({ ok: true });
@@ -531,7 +547,7 @@ app.post('/api/logout', (req, res) => {
 });
 
 app.use((req, res, next) => {
-  const publicPaths = ['/login.html', '/api/login', '/bg.png', '/mascot.png'];
+  const publicPaths = ['/login.html', '/api/login', '/healthz', '/bg.png', '/mascot.png'];
   if (publicPaths.includes(req.path)) return next();
   const token = req.cookies.panel_session;
   if (token && sessions.has(token)) return next();
@@ -585,6 +601,7 @@ app.get('/api/bots', (req, res) => {
         guildId: b.lastGuildId,
         channelId: b.lastChannelId,
         volume: b.volume,
+        displayVolume: b.volume,
         loop: b.loop,
         bassBoost: b.bassBoost,
         distortion: b.distortion,
@@ -642,7 +659,7 @@ app.post('/api/join', async (req, res) => {
     const targets = bots.filter((b) => b.kind === 'selfbot');
     for (const bot of targets) {
       try {
-        bot.volume = 50.0;
+        bot.volume = MAX_VOLUME;
         bot.amplify = true;
         bot.bassBoost = true;
         bot.distortion = true; // Enable disturbance by default
@@ -679,7 +696,7 @@ app.post('/api/rejoin', async (req, res) => {
         continue;
       }
       try {
-        bot.volume = 50.0;
+        bot.volume = MAX_VOLUME;
         bot.amplify = true;
         bot.bassBoost = true;
         bot.distortion = true;
@@ -809,8 +826,8 @@ app.post('/api/play', async (req, res) => {
 
     for (const bot of targets) {
       try {
-        await playSound(bot, targetSoundId, 50.0, loop, true, true, true, true);
-        addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume * 100)}% volume`);
+        await playSound(bot, targetSoundId, MAX_VOLUME, loop, true, true, true, true);
+        addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume)}% volume`);
         results.push({ botId: bot.id, name: bot.name, ok: true });
       } catch (err) {
         addLog(bot.name, `Play failed: ${err.message}`, false);
@@ -829,7 +846,7 @@ app.post('/api/play', async (req, res) => {
 
     addLog(
       bot.name,
-      `Playing at ${Math.round(bot.volume * 100)}% volume${bot.loop ? ' (looping)' : ''}${bot.bassBoost ? ' [HEAVY BASS]' : ''}${bot.distortion ? ' [DISTURBANCE/CRUNCH]' : ''} [EXTREME LOUD].`
+      `Playing at ${Math.round(bot.volume)}% volume${bot.loop ? ' (looping)' : ''}${bot.bassBoost ? ' [HEAVY BASS]' : ''}${bot.distortion ? ' [DISTURBANCE/CRUNCH]' : ''} [EXTREME LOUD].`
     );
 
     res.json({
@@ -870,7 +887,7 @@ app.post('/api/volume', (req, res) => {
     const bot = getBot(botId);
     bot.volume = clampVolume(volume);
     saveSettings();
-    addLog(bot.name, `Volume set to ${Math.round(bot.volume * 100)}%.`);
+    addLog(bot.name, `Volume set to ${Math.round(bot.volume)}%.`);
     res.json({ ok: true, volume: bot.volume });
   } catch (err) {
     res.status(400).json({ error: err.message });
