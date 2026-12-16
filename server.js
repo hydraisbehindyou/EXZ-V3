@@ -200,6 +200,7 @@ if (require.main === module) {
       currentSoundId: null,
       muted: false,
       ready: false,
+      ffmpeg: null,
     };
 
     const dir = botSoundsDir(bot);
@@ -215,12 +216,10 @@ if (require.main === module) {
 
     player.on('error', (err) => addLog(bot.name, `Audio player error: ${err.message}`, false));
 
+    // Looping is handled inside a single ffmpeg process (-stream_loop -1), so
+    // there is nothing to replay here; avoid re-spawning on Idle (caused gaps).
     player.on(AudioPlayerStatus.Idle, () => {
-      if (bot.loop && bot.currentSoundId) {
-        playSound(bot, bot.currentSoundId).catch((err) =>
-          addLog(bot.name, `Loop replay failed: ${err.message}`, false)
-        );
-      }
+      bot.currentSoundId = bot.loop ? bot.currentSoundId : null;
     });
 
     client.once('ready', () => {
@@ -333,6 +332,7 @@ async function joinChannel(bot, guildId, channelId) {
 
 function disconnect(bot, explicitGuildId) {
   bot.manualDisconnect = true;
+  killFfmpeg(bot);
   const guildId = bot.lastGuildId || explicitGuildId;
   const connection = getVoiceConnection(guildId || undefined, bot.id);
   if (connection) {
@@ -369,6 +369,7 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
     throw new Error('Join a voice channel before trying to play music.');
   }
 
+  killFfmpeg(bot);
   const resource = createFilteredResource(filePath, bot);
 
   // bot.volume is a percentage (0–5000); @discordjs/voice expects a linear factor (0–50).
@@ -377,6 +378,18 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
 
   bot.player.play(resource);
   await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
+}
+
+function killFfmpeg(bot) {
+  const child = bot.ffmpeg;
+  bot.ffmpeg = null;
+  if (child && child.exitCode === null && !child.killed) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Process already gone.
+    }
+  }
 }
 
 function buildAudioFilters(bot) {
@@ -415,6 +428,7 @@ function createFilteredResource(filePath, bot) {
       '-loglevel',
       'error',
       '-nostdin',
+      ...(bot.loop ? ['-stream_loop', '-1'] : []),
 
       '-i',
       filePath,
@@ -462,7 +476,10 @@ function createFilteredResource(filePath, bot) {
     }
   });
 
+  bot.ffmpeg = ffmpegProcess;
+
   ffmpegProcess.on('close', (code, signal) => {
+    if (bot.ffmpeg === ffmpegProcess) bot.ffmpeg = null;
     const expectedStop =
       signal === 'SIGTERM' ||
       signal === 'SIGKILL' ||
@@ -482,6 +499,7 @@ function createFilteredResource(filePath, bot) {
 
 function stopSound(bot) {
   bot.loop = false;
+  killFfmpeg(bot);
   return bot.player.stop();
 }
 
