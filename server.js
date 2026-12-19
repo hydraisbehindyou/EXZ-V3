@@ -8,7 +8,8 @@ const cookieParser = require('cookie-parser');
 const multer = require('multer');
 const ffmpegPath = require('ffmpeg-static');
 
-const { Client, Intents, Events } = require('discord.js-selfbot-v13');
+const { Client: SelfClient, Intents } = require('discord.js-selfbot-v13');
+const { Client: BotClient, GatewayIntentBits } = require('discord.js');
 const { spawn } = require('child_process');
 
 const {
@@ -172,9 +173,10 @@ let bots = [];
 if (require.main === module) {
   bots = tokenEntries.map(({ token, kind, name }, i) => {
     const id = `${kind === 'selfbot' ? 'selfbot' : 'bot'}${i + 1}`;
-    const client = new Client({
-      intents: [Intents.FLAGS.GUILDS, Intents.FLAGS.GUILD_VOICE_STATES],
-    });
+    const client =
+      kind === 'selfbot'
+        ? new SelfClient({ intents: [Intents.FLAGS.GUILDS, Intents.FLAGS.GUILD_VOICE_STATES] })
+        : new BotClient({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
     const player = createAudioPlayer();
 
     const saved = botSettings[id] || {};
