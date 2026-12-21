@@ -388,9 +388,7 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
   const resource = createFilteredResource(filePath, bot);
 
   // bot.volume is a percentage (0–5000); @discordjs/voice expects a linear factor (0–50).
-  const finalVolume = clampVolume(bot.volume) / 100;
-  resource.volume.setVolume(finalVolume);
-
+  // Volume is applied in the ffmpeg filter chain (limited, no clipping), not inline.
   bot.player.play(resource);
   await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
 }
@@ -408,18 +406,17 @@ function killFfmpeg(bot) {
 }
 
 function buildAudioFilters(bot) {
+  // Slider volume (percent, 100 = unity) converted to dB, plus a fixed loudness push.
+  const sliderDb = 20 * Math.log10(Math.max(clampVolume(bot.volume), 1) / 100);
   const filters = [
-    // Maximum insane raw volume push (75dB)
-    'volume=75dB',
-    // Dynamic compressor to squash the extreme peaks so it doesn't break Discord entirely
-    'acompressor=threshold=-12dB:ratio=4:attack=5:release=50',
-    // Brickwall peak limiter to keep it massively loud and heavily pinned
-    'alimiter=limit=0.98:attack=2:release=20:level=enabled',
+    // High-precision resampling to 48 kHz (Discord's native rate), 32-bit internal precision
+    'aresample=48000:resampler=soxr:precision=28',
+    `volume=${(sliderDb + 30).toFixed(2)}dB:precision=double`,
   ];
 
-  // Deep, hard-hitting heavy bass boost
+  // Deep, hard-hitting bass boost: shelf + sub-bass peak
   if (bot.bassBoost) {
-    filters.push('bass=g=12:f=100:w=0.6');
+    filters.push('bass=g=18:f=90:w=0.7', 'equalizer=f=55:t=q:w=1:g=8');
   }
 
   // Optional heavy distortion / audio crunch (disturbance) if enabled
@@ -427,8 +424,14 @@ function buildAudioFilters(bot) {
     filters.push('acrusher=bits=8:mode=log:aa=1');
   }
 
-  // Crisp treble extension for maximum sharpness
-  filters.push('treble=g=6');
+  // Crisp treble extension
+  filters.push('treble=g=4');
+
+  // Compress then brickwall-limit last, so boosts above never clip the output.
+  filters.push(
+    'acompressor=threshold=-14dB:ratio=3:attack=5:release=60:makeup=4',
+    'alimiter=limit=0.99:attack=2:release=30:level=disabled'
+  );
 
   return filters;
 }
@@ -461,10 +464,21 @@ function createFilteredResource(filePath, bot) {
       '2',
       '-ar',
       '48000',
+      // Highest-quality Opus Discord can carry (it is the only codec voice channels accept).
       '-c:a',
-      'pcm_s16le',
+      'libopus',
+      '-b:a',
+      '510k',
+      '-vbr',
+      'on',
+      '-application',
+      'audio',
+      '-compression_level',
+      '10',
+      '-frame_duration',
+      '20',
       '-f',
-      's16le',
+      'ogg',
       'pipe:1',
     ],
     {
@@ -507,8 +521,7 @@ function createFilteredResource(filePath, bot) {
   });
 
   return createAudioResource(ffmpegProcess.stdout, {
-    inputType: StreamType.Raw,
-    inlineVolume: true,
+    inputType: StreamType.OggOpus,
   });
 }
 
