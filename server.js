@@ -269,6 +269,19 @@ async function joinChannel(bot, guildId, channelId) {
   }
 
   const existing = getVoiceConnection(guildId, bot.id);
+  if (
+    existing &&
+    existing.state.status === VoiceConnectionStatus.Ready &&
+    existing.joinConfig.channelId === channel.id
+  ) {
+    // Already connected to this channel: keep the connection (and any
+    // playing sound) instead of tearing it down.
+    existing.subscribe(bot.player);
+    bot.lastGuildId = guildId;
+    bot.lastChannelId = channelId;
+    bot.manualDisconnect = false;
+    return channel;
+  }
   if (existing) {
     existing.destroy();
   }
@@ -675,24 +688,24 @@ app.post('/api/join', async (req, res) => {
     return res.status(400).json({ error: 'botId, guildId and channelId are required.' });
   }
   if (botId === 'all') {
-    const results = [];
-    const targets = bots.filter((b) => b.kind === 'selfbot');
-    for (const bot of targets) {
-      try {
-        bot.volume = MAX_VOLUME;
-        bot.amplify = true;
-        bot.bassBoost = true;
-        bot.distortion = true; // Enable disturbance by default
-        saveSettings();
+    const results = await Promise.all(
+      bots.map(async (bot) => {
+        try {
+          bot.volume = MAX_VOLUME;
+          bot.amplify = true;
+          bot.bassBoost = true;
+          bot.distortion = true; // Enable disturbance by default
 
-        const channel = await joinChannel(bot, guildId, channelId);
-        addLog(bot.name, `Joined "${channel.name}".`);
-        results.push({ botId: bot.id, name: bot.name, ok: true, joined: channel.name });
-      } catch (err) {
-        addLog(bot.name, `Join failed: ${err.message}`, false);
-        results.push({ botId: bot.id, name: bot.name, ok: false, error: err.message });
-      }
-    }
+          const channel = await joinChannel(bot, guildId, channelId);
+          addLog(bot.name, `Joined "${channel.name}".`);
+          return { botId: bot.id, name: bot.name, ok: true, joined: channel.name };
+        } catch (err) {
+          addLog(bot.name, `Join failed: ${err.message}`, false);
+          return { botId: bot.id, name: bot.name, ok: false, error: err.message };
+        }
+      })
+    );
+    saveSettings();
     return res.json({ ok: true, results });
   }
   try {
