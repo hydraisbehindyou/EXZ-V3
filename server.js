@@ -849,24 +849,27 @@ app.post('/api/play', async (req, res) => {
   const { botId, soundId, volume, loop, bassBoost, distortion, amplify } = req.body;
 
   if (botId === 'all') {
-    const results = [];
-    const targets = bots.filter((b) => b.kind === 'selfbot');
     const targetSoundId = soundId || (allSounds[0] && allSounds[0].id);
 
     if (!targetSoundId) {
       return res.status(400).json({ error: 'No sound selected and the "All Bots" library is empty.' });
     }
-
-    for (const bot of targets) {
-      try {
-        await playSound(bot, targetSoundId, MAX_VOLUME, loop, true, true, true, true);
-        addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume)}% volume`);
-        results.push({ botId: bot.id, name: bot.name, ok: true });
-      } catch (err) {
-        addLog(bot.name, `Play failed: ${err.message}`, false);
-        results.push({ botId: bot.id, name: bot.name, ok: false, error: err.message });
-      }
+    if (!allSounds.some((s) => s.id === targetSoundId)) {
+      return res.status(400).json({ error: 'That sound is not in the shared All Bots library.' });
     }
+
+    const results = await Promise.all(
+      bots.map(async (bot) => {
+        try {
+          await playSound(bot, targetSoundId, MAX_VOLUME, loop, true, true, true, true);
+          addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume)}% volume`);
+          return { botId: bot.id, name: bot.name, ok: true };
+        } catch (err) {
+          addLog(bot.name, `Play failed: ${err.message}`, false);
+          return { botId: bot.id, name: bot.name, ok: false, error: err.message };
+        }
+      })
+    );
     return res.json({ ok: true, results });
   }
 
