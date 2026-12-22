@@ -213,7 +213,7 @@ async function loadBots() {
     }
 
     renderHealth();
-    updateSliderStateForCurrentBot();
+    updateControlsForCurrentBot();
   } catch (err) {
     log(`Could not load bot list: ${err.message}`, false);
   }
@@ -245,30 +245,53 @@ function renderHealth() {
       : 'Connecting…';
 }
 
-function updateSliderStateForCurrentBot() {
-  const slider = document.getElementById('volumeSlider');
+const TOGGLES = {
+  loopToggle: 'loop',
+  amplifyToggle: 'amplify',
+  bassBoostToggle: 'bassBoost',
+  distortionToggle: 'distortion',
+};
 
-  if (!slider) {
-    return;
+let draggingVolume = false;
+let pendingSaves = 0;
+
+// Show the server's settings. For "ALL BOTS": the loudest volume, and a box is
+// ticked only when every bot has that setting on.
+function updateControlsForCurrentBot() {
+  const isAll = currentBotId() === 'all';
+  const targets = isAll
+    ? latestBotsData
+    : latestBotsData.filter((bot) => bot.id === currentBotId());
+
+  const playOnJoin = document.getElementById('playOnJoinToggle');
+  playOnJoin.disabled = isAll;
+  playOnJoin.checked = !isAll && !!targets[0]?.playOnJoinSoundId;
+
+  if (!targets.length || pendingSaves) return;
+
+  if (!draggingVolume) {
+    syncVolumeDisplay(Math.max(...targets.map(getBotDisplayVolume)));
   }
 
-  slider.min = '0';
-  slider.max = String(VOLUME_MAX_PERCENT);
-  slider.step = '1';
+  Object.entries(TOGGLES).forEach(([id, key]) => {
+    document.getElementById(id).checked = targets.every((bot) => bot[key]);
+  });
+}
 
-  const isAllBots = currentBotId() === 'all';
-  slider.disabled = isAllBots;
-
-  if (isAllBots) {
-    syncVolumeDisplay(VOLUME_MAX_PERCENT);
-    return;
+async function saveSettings(changes) {
+  pendingSaves += 1;
+  try {
+    await api('/api/settings', {
+      method: 'POST',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ botId: currentBotId(), ...changes }),
+    });
+  } catch (err) {
+    toast(`Could not save: ${err.message}`, false);
+  } finally {
+    pendingSaves -= 1;
+    await loadBots();
   }
-
-  const bot = latestBotsData.find(
-    (item) => item.id === currentBotId()
-  );
-
-  syncVolumeDisplay(getBotDisplayVolume(bot));
 }
 
 async function refreshStatus() {
@@ -280,7 +303,7 @@ async function refreshStatus() {
     statusEl.textContent =
       '"ALL BOTS" selected — actions below apply to every bot.';
 
-    updateSliderStateForCurrentBot();
+    updateControlsForCurrentBot();
     renderHealth();
     return;
   }
@@ -301,21 +324,7 @@ async function refreshStatus() {
           }`
         : 'Bot is starting…';
 
-      updateSliderStateForCurrentBot();
-
-      const loopToggle = document.getElementById('loopToggle');
-      const amplifyToggle = document.getElementById('amplifyToggle');
-      const bassBoostToggle = document.getElementById('bassBoostToggle');
-      const distortionToggle = document.getElementById('distortionToggle');
-      const playOnJoinToggle = document.getElementById('playOnJoinToggle');
-
-      if (loopToggle) loopToggle.checked = !!bot.loop;
-      if (amplifyToggle) amplifyToggle.checked = !!bot.amplify;
-      if (bassBoostToggle) bassBoostToggle.checked = !!bot.bassBoost;
-      if (distortionToggle) distortionToggle.checked = !!bot.distortion;
-      if (playOnJoinToggle) {
-        playOnJoinToggle.checked = !!bot.playOnJoinSoundId;
-      }
+      updateControlsForCurrentBot();
     }
 
     renderHealth();
@@ -478,6 +487,7 @@ document.getElementById('joinBtn').addEventListener('click', async () => {
     toast(`Join failed: ${err.message}`, false);
     log(`Join failed: ${err.message}`, false);
   } finally {
+    await loadBots();
     refreshStatus();
   }
 });
@@ -506,6 +516,7 @@ document
       toast(`Rejoin failed: ${err.message}`, false);
       log(`Rejoin failed: ${err.message}`, false);
     } finally {
+      await loadBots();
       refreshStatus();
     }
   });
@@ -557,6 +568,7 @@ document
     } catch (err) {
       toast(`Disconnect failed: ${err.message}`, false);
     } finally {
+      await loadBots();
       refreshStatus();
     }
   });
@@ -687,38 +699,21 @@ if (volumeSlider) {
   volumeSlider.step = '1';
 
   volumeSlider.addEventListener('input', () => {
+    draggingVolume = true;
     syncVolumeDisplay(volumeSlider.value);
   });
 
-  volumeSlider.addEventListener('change', async () => {
-    if (currentBotId() === 'all') {
-      syncVolumeDisplay(VOLUME_MAX_PERCENT);
-      return;
-    }
-
-    try {
-      const displayVolume = clampPercent(volumeSlider.value);
-
-      const data = await api('/api/volume', {
-        method: 'POST',
-        headers: headers({
-          'Content-Type': 'application/json',
-        }),
-        body: JSON.stringify({
-          botId: currentBotId(),
-          volume: displayVolume,
-        }),
-      });
-
-      syncVolumeDisplay(
-        data.displayVolume ?? displayVolume
-      );
-    } catch (err) {
-      toast(`Volume update failed: ${err.message}`, false);
-      refreshStatus();
-    }
+  volumeSlider.addEventListener('change', () => {
+    draggingVolume = false;
+    saveSettings({ volume: clampPercent(volumeSlider.value) });
   });
 }
+
+Object.entries(TOGGLES).forEach(([id, key]) => {
+  document.getElementById(id).addEventListener('change', (event) => {
+    saveSettings({ [key]: event.target.checked });
+  });
+});
 
 document
   .getElementById('playOnJoinToggle')
@@ -831,6 +826,7 @@ document
     } catch (err) {
       toast(`Mute failed: ${err.message}`, false);
     } finally {
+      await loadBots();
       refreshStatus();
     }
   });
@@ -858,6 +854,7 @@ document
     } catch (err) {
       toast(`Unmute failed: ${err.message}`, false);
     } finally {
+      await loadBots();
       refreshStatus();
     }
   });
