@@ -65,14 +65,14 @@
         </div>
         <div id="soundList" class="sound-list"></div>
 
-        <label class="volume-label">Volume: <span id="volumeReadout">100%</span> <span class="hint">(5000% max — high values distort on purpose)</span>
-         <input type="range" id="volumeSlider" min="0" max="5000" value="100" />
+        <label class="volume-label">Volume: <span id="volumeReadout">100%</span> <span class="hint">(5000% is loudest, 0% is silent)</span>
+         <input type="range" id="volumeSlider" min="0" max="5000" value="5000" />
         </label>
         <label class="checkbox-label">
           <input type="checkbox" id="loopToggle" /> Loop selected sound
         </label>
         <label class="checkbox-label">
-          <input type="checkbox" id="amplifyToggle" /> Amplify (loudness boost + limiter)
+          <input type="checkbox" id="amplifyToggle" /> Amplify (extra loud, adds some distortion)
         </label>
         <label class="checkbox-label">
           <input type="checkbox" id="bassBoostToggle" /> Bass boost

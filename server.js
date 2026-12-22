@@ -71,7 +71,8 @@ const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const ALL_SOUNDS_DIR = path.join(UPLOADS_DIR, 'all');
 const LOG_FILE = path.join(DATA_DIR, 'activity-log.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'bot-settings.json');
-const MAX_VOLUME = 5000.0; // Extreme volume ceiling (5000%)
+const MAX_VOLUME = 5000.0; // Slider top: full loudness
+const VOLUME_RANGE_DB = 30; // How far the slider turns down from the top
 const MAX_LOG_ENTRIES = 500;
 const MAX_RECONNECT_ATTEMPTS = 5;
 
@@ -191,10 +192,10 @@ if (require.main === module) {
       lastGuildId: null,
       lastChannelId: null,
       sounds: [],
-      volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : 100,
+      volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : MAX_VOLUME,
       loop: !!saved.loop,
-      bassBoost: !!saved.bassBoost,
-      amplify: !!saved.amplify,
+      bassBoost: saved.bassBoost ?? true,
+      amplify: saved.amplify ?? true,
       distortion: !!saved.distortion,
       playOnJoinSoundId: saved.playOnJoinSoundId || null,
       manualDisconnect: false,
@@ -347,7 +348,7 @@ async function joinChannel(bot, guildId, channelId) {
 
 function disconnect(bot, explicitGuildId) {
   bot.manualDisconnect = true;
-  killFfmpeg(bot);
+  stopSound(bot);
   const guildId = bot.lastGuildId || explicitGuildId;
   const connection = getVoiceConnection(guildId || undefined, bot.id);
   if (connection) {
@@ -389,6 +390,7 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
 
   // bot.volume is a percentage (0–5000); @discordjs/voice expects a linear factor (0–50).
   // Volume is applied in the ffmpeg filter chain (limited, no clipping), not inline.
+  bot.muted = false;
   bot.player.play(resource);
   await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
 }
@@ -405,13 +407,14 @@ function killFfmpeg(bot) {
   }
 }
 
-function buildAudioFilters(bot) {
-  // Slider volume (percent, 100 = unity) converted to dB, plus a fixed loudness push.
-  const sliderDb = 20 * Math.log10(Math.max(clampVolume(bot.volume), 1) / 100);
+function buildAudioFilters(bot, startSeconds = 0) {
+  const volume = clampVolume(bot.volume);
   const filters = [
+    // Resume point when settings change mid-playback.
+    ...(startSeconds > 0 ? [`atrim=start=${startSeconds.toFixed(3)}`, 'asetpts=PTS-STARTPTS'] : []),
     // High-precision resampling to 48 kHz (Discord's native rate), 32-bit internal precision
     'aresample=48000:resampler=soxr:precision=28',
-    `volume=${(sliderDb + 30).toFixed(2)}dB:precision=double`,
+    'volume=30dB:precision=double',
   ];
 
   // Deep, hard-hitting bass boost: shelf + sub-bass peak
@@ -433,11 +436,20 @@ function buildAudioFilters(bot) {
     'alimiter=limit=0.99:attack=2:release=30:level=disabled'
   );
 
+  // Amplify: drive into a soft clipper for extra loudness beyond the limiter.
+  if (bot.amplify) {
+    filters.push('volume=12dB', 'asoftclip=type=tanh');
+  }
+
+  // The slider goes last, so the limiter cannot cancel it out. 0% is silent.
+  const trimDb = VOLUME_RANGE_DB * (volume / MAX_VOLUME - 1);
+  filters.push(volume === 0 ? 'volume=0' : `volume=${trimDb.toFixed(2)}dB`);
+
   return filters;
 }
 
-function createFilteredResource(filePath, bot) {
-  const filters = buildAudioFilters(bot);
+function createFilteredResource(filePath, bot, startSeconds = 0) {
+  const filters = buildAudioFilters(bot, startSeconds);
 
   const ffmpegProcess = spawn(
     ffmpegPath,
@@ -464,11 +476,12 @@ function createFilteredResource(filePath, bot) {
       '2',
       '-ar',
       '48000',
-      // Highest-quality Opus Discord can carry (it is the only codec voice channels accept).
+      // Opus is the only codec voice channels accept. Keep it at 256k: at higher
+      // rates loud audio yields packets the Ogg demuxer drops, so nothing plays.
       '-c:a',
       'libopus',
       '-b:a',
-      '510k',
+      '256k',
       '-vbr',
       'on',
       '-application',
@@ -494,7 +507,8 @@ function createFilteredResource(filePath, bot) {
   });
 
   ffmpegProcess.stdout.on('error', (err) => {
-    if (err.code !== 'EPIPE') {
+    // Premature close is expected when we kill ffmpeg to stop or restart a sound.
+    if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
       addLog(bot.name, `FFmpeg output pipe error: ${err.message}`, false);
     }
   });
@@ -520,13 +534,57 @@ function createFilteredResource(filePath, bot) {
     }
   });
 
+  bot.playback = { filePath, startSeconds };
+
   return createAudioResource(ffmpegProcess.stdout, {
     inputType: StreamType.OggOpus,
   });
 }
 
+function readDuration(filePath) {
+  return new Promise((resolve) => {
+    let output = '';
+    const probe = spawn(ffmpegPath, ['-hide_banner', '-i', filePath], { stdio: ['ignore', 'ignore', 'pipe'] });
+    probe.stderr.on('data', (chunk) => { output += chunk; });
+    probe.on('error', () => resolve(0));
+    probe.on('close', () => {
+      const match = output.match(/Duration: (\d+):(\d+):([\d.]+)/);
+      resolve(match ? match[1] * 3600 + match[2] * 60 + Number(match[3]) : 0);
+    });
+  });
+}
+
+// Restart the current sound from where it is, so new settings are heard now.
+async function applyLive(bot) {
+  const playback = bot.playback;
+  if (!playback || bot.player.state.status === AudioPlayerStatus.Idle) return;
+  const duration = await readDuration(playback.filePath);
+  // The sound may have been stopped or replaced while we were probing.
+  const { state } = bot.player;
+  if (bot.playback !== playback || state.status === AudioPlayerStatus.Idle) return;
+
+  let position = playback.startSeconds + state.resource.playbackDuration / 1000;
+  if (duration > 0) position %= duration;
+
+  killFfmpeg(bot);
+  bot.player.play(createFilteredResource(playback.filePath, bot, position));
+  if (bot.muted) {
+    await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
+    bot.player.pause(true);
+  }
+}
+
+function updateSettings(bot, { volume, loop, bassBoost, distortion, amplify }) {
+  if (volume !== undefined) bot.volume = clampVolume(volume);
+  if (typeof loop === 'boolean') bot.loop = loop;
+  if (typeof bassBoost === 'boolean') bot.bassBoost = bassBoost;
+  if (typeof distortion === 'boolean') bot.distortion = distortion;
+  if (typeof amplify === 'boolean') bot.amplify = amplify;
+}
+
 function stopSound(bot) {
-  bot.loop = false;
+  bot.currentSoundId = null;
+  bot.playback = null;
   killFfmpeg(bot);
   return bot.player.stop();
 }
@@ -704,11 +762,6 @@ app.post('/api/join', async (req, res) => {
     const results = await Promise.all(
       bots.map(async (bot) => {
         try {
-          bot.volume = MAX_VOLUME;
-          bot.amplify = true;
-          bot.bassBoost = true;
-          bot.distortion = true; // Enable disturbance by default
-
           const channel = await joinChannel(bot, guildId, channelId);
           addLog(bot.name, `Joined "${channel.name}".`);
           return { botId: bot.id, name: bot.name, ok: true, joined: channel.name };
@@ -718,7 +771,6 @@ app.post('/api/join', async (req, res) => {
         }
       })
     );
-    saveSettings();
     return res.json({ ok: true, results });
   }
   try {
@@ -735,19 +787,12 @@ app.post('/api/rejoin', async (req, res) => {
   const { botId } = req.body;
   if (botId === 'all') {
     const results = [];
-    const targets = bots.filter((b) => b.kind === 'selfbot');
-    for (const bot of targets) {
+    for (const bot of bots) {
       if (!bot.lastGuildId || !bot.lastChannelId) {
         results.push({ botId: bot.id, name: bot.name, ok: false, error: 'No previous channel.' });
         continue;
       }
       try {
-        bot.volume = MAX_VOLUME;
-        bot.amplify = true;
-        bot.bassBoost = true;
-        bot.distortion = true;
-        saveSettings();
-
         const channel = await joinChannel(bot, bot.lastGuildId, bot.lastChannelId);
         addLog(bot.name, `Rejoined "${channel.name}".`);
         results.push({ botId: bot.id, name: bot.name, ok: true, joined: channel.name });
@@ -874,8 +919,8 @@ app.post('/api/play', async (req, res) => {
     const results = await Promise.all(
       bots.map(async (bot) => {
         try {
-          await playSound(bot, targetSoundId, MAX_VOLUME, loop, true, true, true, true);
-          addLog(bot.name, `Playing (EXTREME LOUDNESS + CRUSH + DISTURBANCE) at ${Math.round(bot.volume)}% volume`);
+          await playSound(bot, targetSoundId, volume, loop, bassBoost, distortion, amplify, true);
+          addLog(bot.name, `Playing at ${Math.round(bot.volume)}% volume.`);
           return { botId: bot.id, name: bot.name, ok: true };
         } catch (err) {
           addLog(bot.name, `Play failed: ${err.message}`, false);
@@ -895,7 +940,7 @@ app.post('/api/play', async (req, res) => {
 
     addLog(
       bot.name,
-      `Playing at ${Math.round(bot.volume)}% volume${bot.loop ? ' (looping)' : ''}${bot.bassBoost ? ' [HEAVY BASS]' : ''}${bot.distortion ? ' [DISTURBANCE/CRUNCH]' : ''} [EXTREME LOUD].`
+      `Playing at ${Math.round(bot.volume)}% volume${bot.loop ? ' (looping)' : ''}${bot.bassBoost ? ' [HEAVY BASS]' : ''}${bot.distortion ? ' [DISTURBANCE/CRUNCH]' : ''}${bot.amplify ? ' [AMPLIFIED]' : ''}.`
     );
 
     res.json({
@@ -930,14 +975,14 @@ app.post('/api/stop', (req, res) => {
   }
 });
 
-app.post('/api/volume', (req, res) => {
-  const { botId, volume } = req.body;
+app.post('/api/settings', async (req, res) => {
+  const { botId } = req.body;
   try {
-    const bot = getBot(botId);
-    bot.volume = clampVolume(volume);
+    const targets = botId === 'all' ? bots : [getBot(botId)];
+    targets.forEach((bot) => updateSettings(bot, req.body));
     saveSettings();
-    addLog(bot.name, `Volume set to ${Math.round(bot.volume)}%.`);
-    res.json({ ok: true, volume: bot.volume });
+    await Promise.all(targets.map(applyLive));
+    res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
