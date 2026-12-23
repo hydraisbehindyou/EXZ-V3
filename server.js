@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const crypto = require('crypto');
 const express = require('express');
 const cookieParser = require('cookie-parser');
@@ -554,6 +555,29 @@ function readDuration(filePath) {
   });
 }
 
+// True when ffmpeg can decode audio from the upload. Files that fail here would
+// be listed in the library but play as silence.
+async function isPlayableAudio(file) {
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'sound-'));
+  const tmpFile = path.join(tmpDir, `upload${path.extname(file.originalname) || '.mp3'}`);
+  try {
+    await fs.promises.writeFile(tmpFile, file.buffer);
+    return await new Promise((resolve) => {
+      let decodedBytes = 0;
+      const probe = spawn(
+        ffmpegPath,
+        ['-v', 'error', '-nostdin', '-i', tmpFile, '-map', '0:a:0', '-t', '1', '-f', 's16le', 'pipe:1'],
+        { stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      probe.stdout.on('data', (chunk) => { decodedBytes += chunk.length; });
+      probe.on('error', () => resolve(false));
+      probe.on('close', (code) => resolve(code === 0 && decodedBytes > 0));
+    });
+  } finally {
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
 // Restart the current sound from where it is, so new settings are heard now.
 async function applyLive(bot) {
   const playback = bot.playback;
@@ -849,9 +873,16 @@ app.get('/api/sounds', (req, res) => {
   }
 });
 
-app.post('/api/sounds/upload', upload.single('sound'), (req, res) => {
+app.post('/api/sounds/upload', upload.single('sound'), async (req, res) => {
   const { botId } = req.body;
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "sound").' });
+
+  if (!(await isPlayableAudio(req.file))) {
+    const sizeKb = Math.max(1, Math.round(req.file.size / 1024));
+    const error = `"${req.file.originalname}" is not playable audio (${sizeKb} KB). The file is broken or incomplete; download it again and re-upload.`;
+    addLog(botId === 'all' ? 'All Bots' : 'Upload', `Rejected upload: ${error}`, false);
+    return res.status(400).json({ error });
+  }
 
   if (botId === 'all') {
     try {
