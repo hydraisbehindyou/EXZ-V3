@@ -1,4 +1,4 @@
-# EXZ V3 — Discord Soundboard Panel
+# EXZ V4 — Discord Soundboard Panel
 
 Web panel to control Discord bots/self-bots in voice channels: join, play an
 uploaded sound library at adjustable volume, loop, disconnect/rejoin, and

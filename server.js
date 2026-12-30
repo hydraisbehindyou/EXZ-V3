@@ -8,6 +8,12 @@ const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
 const ffmpegPath = require('ffmpeg-static');
+let ytdlp = null;
+try {
+  ytdlp = require('yt-dlp-exec');
+} catch (err) {
+  console.warn('yt-dlp-exec not available; YouTube/Spotify links will be disabled:', err.message);
+}
 
 const { Client: SelfClient, Intents } = require('discord.js-selfbot-v13');
 const { Client: BotClient, GatewayIntentBits } = require('discord.js');
@@ -74,6 +80,7 @@ const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const ALL_SOUNDS_DIR = path.join(UPLOADS_DIR, 'all');
 const LOG_FILE = path.join(DATA_DIR, 'activity-log.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'bot-settings.json');
+const SOUNDS_MANIFEST_FILE = path.join(DATA_DIR, 'sounds-manifest.json');
 const MAX_VOLUME = 5000.0; // Slider top: full loudness
 const VOLUME_RANGE_DB = 30; // How far the slider turns down from the top
 const MAX_LOG_ENTRIES = 500;
@@ -82,18 +89,66 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 if (!fs.existsSync(ALL_SOUNDS_DIR)) fs.mkdirSync(ALL_SOUNDS_DIR, { recursive: true });
 
-let allSounds = [];
-function loadAllSounds() {
-  allSounds = [];
+let soundsManifest = { all: [], bots: {} };
+try {
+  if (fs.existsSync(SOUNDS_MANIFEST_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(SOUNDS_MANIFEST_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      soundsManifest = {
+        all: Array.isArray(parsed.all) ? parsed.all : [],
+        bots: parsed.bots && typeof parsed.bots === 'object' ? parsed.bots : {},
+      };
+    }
+  }
+} catch (err) {
+  console.error('Could not read sounds-manifest.json, starting fresh:', err.message);
+}
+
+function saveSoundsManifest() {
+  const out = {
+    all: allSounds,
+    bots: { ...soundsManifest.bots },
+  };
+  if (bots && bots.length) {
+    for (const bot of bots) {
+      out.bots[bot.id] = bot.sounds;
+    }
+  }
+  soundsManifest = out;
+  fs.writeFile(SOUNDS_MANIFEST_FILE, JSON.stringify(out, null, 2), () => {});
+}
+
+function syncSoundsFromDir(dir, manifestEntries = []) {
+  const onDisk = new Set();
   try {
-    for (const filename of fs.readdirSync(ALL_SOUNDS_DIR)) {
+    for (const filename of fs.readdirSync(dir)) {
+      onDisk.add(filename);
+    }
+  } catch {
+    return [];
+  }
+
+  const result = [];
+  const seen = new Set();
+  for (const entry of manifestEntries) {
+    if (entry && entry.filename && onDisk.has(entry.filename) && !seen.has(entry.filename)) {
+      seen.add(entry.filename);
+      result.push(entry);
+    }
+  }
+  for (const filename of onDisk) {
+    if (!seen.has(filename)) {
       const ext = path.extname(filename);
       const id = path.basename(filename, ext);
-      allSounds.push({ id, name: id, filename, ext });
+      result.push({ id, name: id, filename, ext });
     }
-  } catch (err) {
-    console.error('Could not rebuild the shared "All Bots" library:', err.message);
   }
+  return result;
+}
+
+let allSounds = [];
+function loadAllSounds() {
+  allSounds = syncSoundsFromDir(ALL_SOUNDS_DIR, soundsManifest.all);
 }
 loadAllSounds();
 
@@ -134,6 +189,14 @@ function saveSettings() {
         distortion: !!saved.distortion,
         amplify: !!saved.amplify,
         playOnJoinSoundId: saved.playOnJoinSoundId || null,
+        autoResume: saved.autoResume ?? true,
+        lastGuildId: saved.lastGuildId || null,
+        lastChannelId: saved.lastChannelId || null,
+        currentSoundId: saved.currentSoundId || null,
+        currentSoundShared: !!saved.currentSoundShared,
+        currentStream: saved.currentStream || null,
+        wasConnected: !!saved.wasConnected,
+        wasPlaying: !!saved.wasPlaying,
       }));
 
   const out = {};
@@ -145,6 +208,14 @@ function saveSettings() {
       distortion: !!bot.distortion,
       amplify: !!bot.amplify,
       playOnJoinSoundId: bot.playOnJoinSoundId || null,
+      autoResume: bot.autoResume ?? true,
+      lastGuildId: bot.lastGuildId || null,
+      lastChannelId: bot.lastChannelId || null,
+      currentSoundId: bot.currentSoundId || null,
+      currentSoundShared: !!bot.currentSoundShared,
+      currentStream: bot.currentStream || null,
+      wasConnected: !!bot.wasConnected,
+      wasPlaying: !!bot.wasPlaying,
     };
   }
   fs.writeFile(SETTINGS_FILE, JSON.stringify(out, null, 2), () => {});
@@ -200,8 +271,8 @@ if (require.main === module) {
       token,
       client,
       player,
-      lastGuildId: null,
-      lastChannelId: null,
+      lastGuildId: saved.lastGuildId || null,
+      lastChannelId: saved.lastChannelId || null,
       sounds: [],
       volume: typeof saved.volume === 'number' ? clampVolume(saved.volume) : MAX_VOLUME,
       loop: !!saved.loop,
@@ -209,36 +280,59 @@ if (require.main === module) {
       amplify: saved.amplify ?? true,
       distortion: !!saved.distortion,
       playOnJoinSoundId: saved.playOnJoinSoundId || null,
+      autoResume: saved.autoResume ?? true,
       manualDisconnect: false,
       reconnectAttempts: 0,
-      currentSoundId: null,
+      currentSoundId: saved.currentSoundId || null,
+      currentSoundShared: !!saved.currentSoundShared,
+      currentStream: saved.currentStream || null,
+      wasConnected: !!saved.wasConnected,
+      wasPlaying: !!saved.wasPlaying,
+      nowPlaying: null,
       muted: false,
       ready: false,
       ffmpeg: null,
     };
 
     const dir = botSoundsDir(bot);
-    try {
-      for (const filename of fs.readdirSync(dir)) {
-        const ext = path.extname(filename);
-        const id = path.basename(filename, ext);
-        bot.sounds.push({ id, name: id, filename, ext });
-      }
-    } catch (err) {
-      console.error(`Could not rebuild sound library for ${bot.name}:`, err.message);
-    }
+    bot.sounds = syncSoundsFromDir(dir, soundsManifest.bots[bot.id] || []);
 
     player.on('error', (err) => addLog(bot.name, `Audio player error: ${err.message}`, false));
 
     // Looping is handled inside a single ffmpeg process (-stream_loop -1), so
     // there is nothing to replay here; avoid re-spawning on Idle (caused gaps).
     player.on(AudioPlayerStatus.Idle, () => {
-      bot.currentSoundId = bot.loop ? bot.currentSoundId : null;
+      if (!bot.loop) {
+        bot.currentSoundId = null;
+        bot.currentStream = null;
+        bot.nowPlaying = null;
+        bot.wasPlaying = false;
+        saveSettings();
+      }
     });
 
-    client.once('ready', () => {
+    client.once('ready', async () => {
       bot.ready = true;
       addLog(bot.name, `Logged in as ${client.user.tag}`);
+
+      if (bot.autoResume && bot.wasConnected && bot.lastGuildId && bot.lastChannelId) {
+        try {
+          const skipPlayOnJoin = bot.wasPlaying && (!!bot.currentSoundId || !!(bot.currentStream && bot.currentStream.url));
+          await joinChannel(bot, bot.lastGuildId, bot.lastChannelId, { skipPlayOnJoin });
+          addLog(bot.name, 'Restored voice connection after restart.');
+          if (bot.wasPlaying) {
+            if (bot.currentSoundId) {
+              await playSound(bot, bot.currentSoundId, undefined, undefined, undefined, undefined, undefined, bot.currentSoundShared);
+              addLog(bot.name, `Resumed saved sound after restart.`);
+            } else if (bot.currentStream && bot.currentStream.url) {
+              await playLiveUrl(bot, bot.currentStream.url);
+              addLog(bot.name, `Resumed "${bot.currentStream.title || bot.currentStream.url}" after restart.`);
+            }
+          }
+        } catch (err) {
+          addLog(bot.name, `Auto-resume after restart failed: ${err.message}`, false);
+        }
+      }
     });
     client.on('error', (err) => addLog(bot.name, `Client error: ${err.message}`, false));
 
@@ -272,7 +366,7 @@ function botSoundsDir(bot) {
 
 // ---------- Voice helpers ----------
 
-async function joinChannel(bot, guildId, channelId) {
+async function joinChannel(bot, guildId, channelId, { skipPlayOnJoin = false } = {}) {
   await ensureBotReady(bot);
   let guild = bot.client.guilds.cache.get(guildId);
   if (!guild) guild = await bot.client.guilds.fetch(guildId);
@@ -322,8 +416,10 @@ async function joinChannel(bot, guildId, channelId) {
 
   bot.lastGuildId = guildId;
   bot.lastChannelId = channelId;
+  bot.wasConnected = true;
   bot.manualDisconnect = false;
   bot.reconnectAttempts = 0;
+  saveSettings();
 
   connection.on(VoiceConnectionStatus.Disconnected, async () => {
     if (bot.manualDisconnect) return;
@@ -350,7 +446,7 @@ async function joinChannel(bot, guildId, channelId) {
     }
   });
 
-  if (bot.playOnJoinSoundId) {
+  if (!skipPlayOnJoin && bot.playOnJoinSoundId) {
     playSound(bot, bot.playOnJoinSoundId).catch((err) =>
       addLog(bot.name, `Play-on-join failed: ${err.message}`, false)
     );
@@ -361,6 +457,7 @@ async function joinChannel(bot, guildId, channelId) {
 
 function disconnect(bot, explicitGuildId) {
   bot.manualDisconnect = true;
+  bot.wasConnected = false;
   stopSound(bot);
   const guildId = bot.lastGuildId || explicitGuildId;
   const connection = getVoiceConnection(guildId || undefined, bot.id);
@@ -391,6 +488,10 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
   if (typeof amplifyOverride === 'boolean') bot.amplify = amplifyOverride;
 
   bot.currentSoundId = soundId;
+  bot.currentSoundShared = !!useSharedLibrary;
+  bot.currentStream = null;
+  bot.wasPlaying = true;
+  bot.nowPlaying = { title: sound.name, source: 'library', isStream: false };
   saveSettings();
 
   const connection = getVoiceConnection(bot.lastGuildId || undefined, bot.id);
@@ -406,6 +507,232 @@ async function playSound(bot, soundId, volumeOverride, loopOverride, bassBoostOv
   bot.muted = false;
   bot.player.play(resource);
   await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
+}
+
+function normalizeSpotifyUrl(rawUrl) {
+  if (rawUrl.startsWith('spotify:track:')) {
+    const trackId = rawUrl.split(':')[2];
+    return `https://open.spotify.com/track/${trackId}`;
+  }
+  return rawUrl;
+}
+
+async function fetchSpotifyTrackQuery(spotifyUrl) {
+  const normalized = normalizeSpotifyUrl(spotifyUrl);
+  let title = '';
+  let artist = '';
+
+  try {
+    const oembedRes = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(normalized)}`);
+    if (oembedRes.ok) {
+      const data = await oembedRes.json();
+      if (data && data.title) title = data.title;
+    }
+  } catch {
+    // Fall back to page metadata.
+  }
+
+  try {
+    const pageRes = await fetch(normalized, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EXZ-V4/1.0)' },
+    });
+    if (pageRes.ok) {
+      const html = await pageRes.text();
+      const descMatch = html.match(/<meta\s+property=["']og:description["']\s+content=["']([^"']+)["']/i)
+        || html.match(/<meta\s+name=["']description["']\s+content=["']([^"']+)["']/i);
+      if (descMatch && descMatch[1]) {
+        const parts = descMatch[1].split('·').map((s) => s.trim());
+        if (parts[0] && !parts[0].toLowerCase().includes('listen to')) {
+          artist = parts[0];
+        }
+      }
+      if (!title) {
+        const titleMatch = html.match(/<meta\s+property=["']og:title["']\s+content=["']([^"']+)["']/i);
+        if (titleMatch && titleMatch[1]) title = titleMatch[1];
+      }
+    }
+  } catch {
+    // Ignore HTML scrape errors if oEmbed worked.
+  }
+
+  if (!title) {
+    throw new Error('Could not read track details from that Spotify link.');
+  }
+  return artist ? `${title} ${artist}` : title;
+}
+
+async function resolveAudioSource(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) throw new Error('Please provide a link.');
+
+  let parsed;
+  try {
+    parsed = new URL(normalizeSpotifyUrl(trimmed));
+  } catch {
+    throw new Error('Invalid URL. Paste a full https:// link from YouTube, Spotify, or an audio stream.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// links are supported.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isSpotify = host.includes('spotify.com');
+  const isYouTube = host.includes('youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be');
+
+  if (isSpotify) {
+    if (!ytdlp) throw new Error('yt-dlp is not available on this server.');
+    const query = await fetchSpotifyTrackQuery(trimmed);
+    const info = await ytdlp(`ytsearch1:${query}`, {
+      dumpSingleJson: true,
+      format: 'bestaudio/best',
+      noPlaylist: true,
+      noWarnings: true,
+    });
+    const entry = Array.isArray(info?.entries) ? info.entries[0] : info;
+    if (!entry || !entry.url) {
+      throw new Error(`Could not find a playable stream for "${query}".`);
+    }
+    return {
+      streamUrl: entry.url,
+      title: entry.title || query,
+      source: 'spotify',
+      originalUrl: trimmed,
+      isLive: !!entry.is_live,
+    };
+  }
+
+  if (isYouTube) {
+    if (!ytdlp) throw new Error('yt-dlp is not available on this server.');
+    const info = await ytdlp(trimmed, {
+      dumpSingleJson: true,
+      format: 'bestaudio/best',
+      noPlaylist: true,
+      noWarnings: true,
+    });
+    if (!info || !info.url) {
+      throw new Error('Could not extract an audio stream from that YouTube link.');
+    }
+    return {
+      streamUrl: info.url,
+      title: info.title || 'YouTube Audio',
+      source: 'youtube',
+      originalUrl: trimmed,
+      isLive: !!info.is_live,
+    };
+  }
+
+  const fallbackName = decodeURIComponent(path.basename(parsed.pathname) || parsed.hostname);
+  return {
+    streamUrl: trimmed,
+    title: fallbackName || 'Live Audio Stream',
+    source: 'url',
+    originalUrl: trimmed,
+    isLive: true,
+  };
+}
+
+function transcodeUrlToFile(streamUrl, destPath) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      ffmpegPath,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostdin',
+        '-reconnect',
+        '1',
+        '-reconnect_streamed',
+        '1',
+        '-reconnect_delay_max',
+        '5',
+        '-i',
+        streamUrl,
+        '-vn',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '192k',
+        '-y',
+        destPath,
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] }
+    );
+    let stderr = '';
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
+    });
+  });
+}
+
+async function saveResolvedToLibrary(targetBotOrAll, resolved) {
+  const id = `s${Date.now()}${Math.round(Math.random() * 1e4)}`;
+  const ext = '.mp3';
+  const filename = `${id}${ext}`;
+  const isShared = targetBotOrAll === 'all';
+  const dir = isShared ? ALL_SOUNDS_DIR : botSoundsDir(targetBotOrAll);
+  const destPath = path.join(dir, filename);
+
+  await transcodeUrlToFile(resolved.streamUrl, destPath);
+  const sound = {
+    id,
+    name: resolved.title,
+    filename,
+    ext,
+    sourceUrl: resolved.originalUrl,
+    sourceType: resolved.source,
+    savedAt: new Date().toISOString(),
+  };
+
+  if (isShared) {
+    allSounds.push(sound);
+  } else {
+    targetBotOrAll.sounds.push(sound);
+  }
+  saveSoundsManifest();
+  return sound;
+}
+
+async function playLiveUrl(bot, rawUrl, resolvedOverride = null) {
+  await ensureBotReady(bot);
+
+  const connection = getVoiceConnection(bot.lastGuildId || undefined, bot.id);
+  if (!connection) {
+    throw new Error('Join a voice channel before trying to play music.');
+  }
+
+  const resolved = resolvedOverride || (await resolveAudioSource(rawUrl));
+
+  bot.currentSoundId = null;
+  bot.currentSoundShared = false;
+  bot.currentStream = {
+    url: resolved.originalUrl,
+    title: resolved.title,
+    source: resolved.source,
+  };
+  bot.wasPlaying = true;
+  bot.nowPlaying = {
+    title: resolved.title,
+    source: resolved.source,
+    url: resolved.originalUrl,
+    isStream: true,
+    isLive: !!resolved.isLive,
+  };
+  saveSettings();
+
+  killFfmpeg(bot);
+  const resource = createFilteredResource(resolved.streamUrl, bot, 0, {
+    isStream: true,
+    isLive: !!resolved.isLive,
+  });
+
+  bot.muted = false;
+  bot.player.play(resource);
+  await entersState(bot.player, AudioPlayerStatus.Playing, 15_000);
+  return resolved;
 }
 
 function killFfmpeg(bot) {
@@ -461,8 +788,9 @@ function buildAudioFilters(bot, startSeconds = 0) {
   return filters;
 }
 
-function createFilteredResource(filePath, bot, startSeconds = 0) {
+function createFilteredResource(filePath, bot, startSeconds = 0, { isStream = false, isLive = false } = {}) {
   const filters = buildAudioFilters(bot, startSeconds);
+  const isHttp = isStream || /^https?:\/\//i.test(filePath);
 
   const ffmpegProcess = spawn(
     ffmpegPath,
@@ -471,7 +799,8 @@ function createFilteredResource(filePath, bot, startSeconds = 0) {
       '-loglevel',
       'error',
       '-nostdin',
-      ...(bot.loop ? ['-stream_loop', '-1'] : []),
+      ...(isHttp ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'] : []),
+      ...(bot.loop && !isLive ? ['-stream_loop', '-1'] : []),
 
       '-i',
       filePath,
@@ -547,7 +876,7 @@ function createFilteredResource(filePath, bot, startSeconds = 0) {
     }
   });
 
-  bot.playback = { filePath, startSeconds };
+  bot.playback = { filePath, startSeconds, isStream, isLive };
 
   return createAudioResource(ffmpegProcess.stdout, {
     inputType: StreamType.OggOpus,
@@ -594,34 +923,48 @@ async function isPlayableAudio(file) {
 async function applyLive(bot) {
   const playback = bot.playback;
   if (!playback || bot.player.state.status === AudioPlayerStatus.Idle) return;
-  const duration = await readDuration(playback.filePath);
-  // The sound may have been stopped or replaced while we were probing.
-  const { state } = bot.player;
-  if (bot.playback !== playback || state.status === AudioPlayerStatus.Idle) return;
+  let position = 0;
+  if (!playback.isLive) {
+    const duration = playback.isStream ? 0 : await readDuration(playback.filePath);
+    // The sound may have been stopped or replaced while we were probing.
+    const { state } = bot.player;
+    if (bot.playback !== playback || state.status === AudioPlayerStatus.Idle) return;
 
-  let position = playback.startSeconds + state.resource.playbackDuration / 1000;
-  if (duration > 0) position %= duration;
+    position = playback.startSeconds + state.resource.playbackDuration / 1000;
+    if (duration > 0) position %= duration;
+  }
 
   killFfmpeg(bot);
-  bot.player.play(createFilteredResource(playback.filePath, bot, position));
+  bot.player.play(
+    createFilteredResource(playback.filePath, bot, position, {
+      isStream: !!playback.isStream,
+      isLive: !!playback.isLive,
+    })
+  );
   if (bot.muted) {
     await entersState(bot.player, AudioPlayerStatus.Playing, 10_000);
     bot.player.pause(true);
   }
 }
 
-function updateSettings(bot, { volume, loop, bassBoost, distortion, amplify }) {
+function updateSettings(bot, { volume, loop, bassBoost, distortion, amplify, autoResume }) {
   if (volume !== undefined) bot.volume = clampVolume(volume);
   if (typeof loop === 'boolean') bot.loop = loop;
   if (typeof bassBoost === 'boolean') bot.bassBoost = bassBoost;
   if (typeof distortion === 'boolean') bot.distortion = distortion;
   if (typeof amplify === 'boolean') bot.amplify = amplify;
+  if (typeof autoResume === 'boolean') bot.autoResume = autoResume;
 }
 
 function stopSound(bot) {
   bot.currentSoundId = null;
+  bot.currentSoundShared = false;
+  bot.currentStream = null;
+  bot.nowPlaying = null;
+  bot.wasPlaying = false;
   bot.playback = null;
   killFfmpeg(bot);
+  saveSettings();
   return bot.player.stop();
 }
 
@@ -710,8 +1053,9 @@ function saveSoundForAll(file) {
   const filename = `${id}${ext}`;
   fs.writeFileSync(path.join(ALL_SOUNDS_DIR, filename), file.buffer);
   const name = path.basename(file.originalname, ext) || filename;
-  const sound = { id, name, filename, ext };
+  const sound = { id, name, filename, ext, savedAt: new Date().toISOString() };
   allSounds.push(sound);
+  saveSoundsManifest();
   return sound;
 }
 
@@ -721,8 +1065,9 @@ function saveSoundForBot(bot, file) {
   const filename = `${id}${ext}`;
   fs.writeFileSync(path.join(botSoundsDir(bot), filename), file.buffer);
   const name = path.basename(file.originalname, ext) || filename;
-  const sound = { id, name, filename, ext };
+  const sound = { id, name, filename, ext, savedAt: new Date().toISOString() };
   bot.sounds.push(sound);
+  saveSoundsManifest();
   return sound;
 }
 
@@ -746,8 +1091,10 @@ app.get('/api/bots', (req, res) => {
         bassBoost: b.bassBoost,
         distortion: b.distortion,
         amplify: b.amplify,
+        autoResume: b.autoResume,
         muted: b.muted,
         playOnJoinSoundId: b.playOnJoinSoundId,
+        nowPlaying: b.nowPlaying,
         soundCount: b.sounds.length,
       };
     }),
@@ -957,6 +1304,7 @@ app.post('/api/sounds/delete', (req, res) => {
     if (idx === -1) return res.status(404).json({ error: 'Sound not found.' });
     const [sound] = allSounds.splice(idx, 1);
     fs.unlink(path.join(ALL_SOUNDS_DIR, sound.filename), () => {});
+    saveSoundsManifest();
     addLog('All Bots', `Removed "${sound.name}" from the shared All Bots library.`);
     return res.json({ ok: true });
   }
@@ -968,6 +1316,7 @@ app.post('/api/sounds/delete', (req, res) => {
     const [sound] = bot.sounds.splice(idx, 1);
     const filePath = path.join(botSoundsDir(bot), sound.filename);
     fs.unlink(filePath, () => {});
+    saveSoundsManifest();
     if (bot.playOnJoinSoundId === soundId) {
       bot.playOnJoinSoundId = null;
       saveSettings();
@@ -977,6 +1326,60 @@ app.post('/api/sounds/delete', (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+app.post('/api/play-url', async (req, res) => {
+  const { botId, url, saveToLibrary, volume, loop, bassBoost, distortion, amplify } = req.body;
+  if (!url || !String(url).trim()) {
+    return res.status(400).json({ error: 'Paste a YouTube, Spotify, or audio link first.' });
+  }
+
+  let resolved;
+  try {
+    resolved = await resolveAudioSource(url);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  let savedSound = null;
+  if (saveToLibrary) {
+    try {
+      const target = botId === 'all' ? 'all' : getBot(botId);
+      savedSound = await saveResolvedToLibrary(target, resolved);
+      addLog(botId === 'all' ? 'All Bots' : target.name, `Saved "${savedSound.name}" to library.`);
+    } catch (err) {
+      addLog(botId === 'all' ? 'All Bots' : botId, `Could not save track to library: ${err.message}`, false);
+    }
+  }
+
+  const targets = botId === 'all' ? bots : [getBot(botId)];
+  const results = await Promise.all(
+    targets.map(async (bot) => {
+      try {
+        updateSettings(bot, { volume, loop, bassBoost, distortion, amplify });
+        if (savedSound) {
+          await playSound(bot, savedSound.id, volume, loop, bassBoost, distortion, amplify, botId === 'all');
+        } else {
+          await playLiveUrl(bot, resolved.originalUrl, resolved);
+        }
+        addLog(bot.name, `Streaming [${resolved.source}] "${resolved.title}".`);
+        return { botId: bot.id, name: bot.name, ok: true, title: resolved.title };
+      } catch (err) {
+        addLog(bot.name, `Live stream failed: ${err.message}`, false);
+        return { botId: bot.id, name: bot.name, ok: false, error: err.message };
+      }
+    })
+  );
+
+  if (botId === 'all') {
+    return res.json({ ok: true, title: resolved.title, source: resolved.source, savedSound, results });
+  }
+
+  const first = results[0];
+  if (!first.ok) {
+    return res.status(500).json({ error: first.error });
+  }
+  return res.json({ ok: true, title: resolved.title, source: resolved.source, savedSound });
 });
 
 app.post('/api/play', async (req, res) => {

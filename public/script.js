@@ -90,29 +90,38 @@ function toast(message, ok = true) {
   setTimeout(() => el.remove(), 3800);
 }
 
+const MAX_LOG_ITEMS = 200;
+let serverLogEntries = [];
+let localLogEntries = [];
+
+function renderLogs() {
+  const combined = [...localLogEntries, ...serverLogEntries]
+    .sort((a, b) => b.timeMs - a.timeMs)
+    .slice(0, MAX_LOG_ITEMS);
+
+  const frag = document.createDocumentFragment();
+  const seen = new Set();
+
+  for (const item of combined) {
+    if (seen.has(item.key)) continue;
+    seen.add(item.key);
+
+    const line = document.createElement('div');
+    if (!item.ok) line.className = 'fail';
+    line.textContent = `[${new Date(item.timeMs).toLocaleTimeString()}] ${item.text}`;
+    frag.appendChild(line);
+  }
+
+  logEl.replaceChildren(frag);
+}
+
 function log(msg, ok = true) {
-  const time = new Date().toLocaleTimeString();
-  const line = document.createElement('div');
-
-  if (!ok) {
-    line.className = 'fail';
-  }
-
-  line.textContent = `[${time}] ${msg}`;
-  line.dataset.logKey = `${time}|${msg}|${ok ? 'ok' : 'fail'}`;
-
-  const duplicate = [...logEl.children].some(
-    (existing) => existing.dataset.logKey === line.dataset.logKey
-  );
-
-  if (duplicate) {
-    return;
-  }
-
-  logEl.prepend(line);
-
-  while (logEl.children.length > 200) {
-    logEl.removeChild(logEl.lastChild);
+  const timeMs = Date.now();
+  const key = `local|${Math.floor(timeMs / 1000)}|${msg}|${ok ? 'ok' : 'fail'}`;
+  if (!localLogEntries.some((e) => e.key === key)) {
+    localLogEntries.unshift({ timeMs, text: msg, ok, key });
+    if (localLogEntries.length > 50) localLogEntries.length = 50;
+    renderLogs();
   }
 }
 
@@ -250,6 +259,7 @@ const TOGGLES = {
   amplifyToggle: 'amplify',
   bassBoostToggle: 'bassBoost',
   distortionToggle: 'distortion',
+  autoResumeToggle: 'autoResume',
 };
 
 let draggingVolume = false;
@@ -294,6 +304,27 @@ async function saveSettings(changes) {
   }
 }
 
+function renderNowPlaying() {
+  const box = document.getElementById('nowPlayingBox');
+  const sourceEl = document.getElementById('nowPlayingSource');
+  const titleEl = document.getElementById('nowPlayingTitle');
+  if (!box || !sourceEl || !titleEl) return;
+
+  const isAll = currentBotId() === 'all';
+  const activeBot = isAll
+    ? latestBotsData.find((b) => b.nowPlaying)
+    : latestBotsData.find((b) => b.id === currentBotId());
+
+  if (!activeBot || !activeBot.nowPlaying) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  sourceEl.textContent = (activeBot.nowPlaying.source || 'LIVE').toUpperCase();
+  titleEl.textContent = activeBot.nowPlaying.title || 'Playing audio';
+  box.classList.remove('hidden');
+}
+
 async function refreshStatus() {
   if (!currentBotId()) {
     return;
@@ -305,6 +336,7 @@ async function refreshStatus() {
 
     updateControlsForCurrentBot();
     renderHealth();
+    renderNowPlaying();
     return;
   }
 
@@ -328,6 +360,7 @@ async function refreshStatus() {
     }
 
     renderHealth();
+    renderNowPlaying();
   } catch {
     statusEl.textContent = 'Could not reach server.';
   }
@@ -776,11 +809,89 @@ document
         toast('Playing sound.');
         log('Playing sound.');
       }
+      await loadBots();
+      refreshStatus();
     } catch (err) {
       toast(`Play failed: ${err.message}`, false);
       log(`Play failed: ${err.message}`, false);
     }
   });
+
+async function streamLiveUrl() {
+  const input = document.getElementById('liveUrlInput');
+  const btn = document.getElementById('playUrlBtn');
+  const saveToggle = document.getElementById('saveUrlToggle');
+  const url = input ? input.value.trim() : '';
+
+  if (!url) {
+    return toast('Paste a YouTube, Spotify, or audio link first.', false);
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+  }
+
+  try {
+    const displayVolume = clampPercent(
+      volumeSlider ? volumeSlider.value : VOLUME_MAX_PERCENT
+    );
+
+    const data = await api('/api/play-url', {
+      method: 'POST',
+      headers: headers({
+        'Content-Type': 'application/json',
+      }),
+      body: JSON.stringify({
+        botId: currentBotId(),
+        url,
+        saveToLibrary: !!(saveToggle && saveToggle.checked),
+        volume: displayVolume,
+        loop: document.getElementById('loopToggle').checked,
+        amplify: document.getElementById('amplifyToggle').checked,
+        bassBoost: document.getElementById('bassBoostToggle').checked,
+        distortion: document.getElementById('distortionToggle').checked,
+      }),
+    });
+
+    if (data.results) {
+      logResults(data.results, 'stream');
+    } else {
+      toast(`Streaming: ${data.title || 'Live audio'}`);
+      log(`Streaming [${data.source || 'url'}]: ${data.title || url}`);
+    }
+
+    if (data.savedSound) {
+      toast(`Saved "${data.savedSound.name}" to library.`);
+      await loadSounds();
+    }
+    await loadBots();
+    refreshStatus();
+  } catch (err) {
+    toast(`Stream failed: ${err.message}`, false);
+    log(`Stream failed: ${err.message}`, false);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '▶ Stream';
+    }
+  }
+}
+
+const playUrlBtn = document.getElementById('playUrlBtn');
+if (playUrlBtn) {
+  playUrlBtn.addEventListener('click', streamLiveUrl);
+}
+
+const liveUrlInput = document.getElementById('liveUrlInput');
+if (liveUrlInput) {
+  liveUrlInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      streamLiveUrl();
+    }
+  });
+}
 
 document
   .getElementById('stopBtn')
@@ -798,6 +909,8 @@ document
 
       toast('Stopped.');
       log('Stopped playback.');
+      await loadBots();
+      refreshStatus();
     } catch (err) {
       toast(`Stop failed: ${err.message}`, false);
     }
@@ -865,43 +978,20 @@ async function loadPersistedLogs() {
       headers: headers(),
     });
 
-    const seen = new Set(
-      [...logEl.children].map(
-        (node) => node.dataset.logKey || node.textContent
-      )
-    );
-
-    const entries = [...(data.logs || [])].reverse();
-
-    entries.forEach((entry) => {
-      const key = `${entry.time}|${entry.botName}|${
-        entry.message
-      }|${entry.ok ? 'ok' : 'fail'}`;
-
-      if (seen.has(key)) {
-        return;
-      }
-
-      const line = document.createElement('div');
-
-      if (!entry.ok) {
-        line.className = 'fail';
-      }
-
-      line.textContent = `[${new Date(
-        entry.time
-      ).toLocaleTimeString()}] ${entry.botName}: ${
-        entry.message
-      }`;
-
-      line.dataset.logKey = key;
-      logEl.prepend(line);
-      seen.add(key);
+    serverLogEntries = (data.logs || []).slice(0, MAX_LOG_ITEMS).map((entry, idx) => {
+      const parsedMs = Date.parse(entry.time);
+      const timeMs = Number.isFinite(parsedMs) ? parsedMs : Date.now() - idx;
+      const text = entry.botName ? `${entry.botName}: ${entry.message}` : entry.message;
+      const ok = entry.ok !== false;
+      return {
+        timeMs,
+        text,
+        ok,
+        key: `srv|${entry.time}|${entry.botName}|${entry.message}|${ok ? 'ok' : 'fail'}`,
+      };
     });
 
-    while (logEl.children.length > 200) {
-      logEl.removeChild(logEl.lastChild);
-    }
+    renderLogs();
   } catch {
     // Non-fatal.
   }
@@ -933,3 +1023,35 @@ document
   setInterval(loadBots, 15000);
   setInterval(loadPersistedLogs, 5000);
 })();
+
+const soundSearchInput = document.getElementById('soundSearch');
+if (soundSearchInput) {
+  soundSearchInput.addEventListener('input', () => {
+    const query = soundSearchInput.value.trim().toLowerCase();
+    document.querySelectorAll('#soundList .sound-item').forEach((item) => {
+      const nameEl = item.querySelector('.name');
+      const text = nameEl ? nameEl.textContent.toLowerCase() : '';
+      item.style.display = !query || text.includes(query) ? '' : 'none';
+    });
+  });
+}
+
+const DSP_PRESETS = {
+  clean: { volume: 4500, bassBoost: false, amplify: false, distortion: false },
+  bass: { volume: 5000, bassBoost: true, amplify: false, distortion: false },
+  loud: { volume: 5000, bassBoost: true, amplify: true, distortion: false },
+  chaos: { volume: 5000, bassBoost: true, amplify: true, distortion: true },
+};
+
+document.querySelectorAll('.preset-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = DSP_PRESETS[btn.dataset.preset];
+    if (!preset) return;
+    syncVolumeDisplay(preset.volume);
+    document.getElementById('bassBoostToggle').checked = preset.bassBoost;
+    document.getElementById('amplifyToggle').checked = preset.amplify;
+    document.getElementById('distortionToggle').checked = preset.distortion;
+    saveSettings(preset);
+    toast(`Applied "${btn.textContent}" preset.`);
+  });
+});

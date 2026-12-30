@@ -3,22 +3,22 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Login — EXZ V3</title>
+<title>Login — EXZ V4</title>
+<link rel="icon" type="image/png" href="mascot.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Orbitron:wght@600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
-    --ink: #060b12;
-    --panel: #0c1420;
-    --line: rgba(130,190,255,0.16);
+    --panel: rgba(10, 18, 34, 0.76);
+    --line: rgba(120, 185, 255, 0.18);
+    --line-strong: rgba(63, 214, 255, 0.42);
     --accent: #3fd6ff;
-    --accent-ink: #04141f;
-    --accent-2: #6a8dff;
+    --accent-2: #5b7cff;
     --signal-hot: #ff5468;
-    --text: #eaf3fb;
-    --muted: #5f7f9e;
-    --shadow-color: rgba(0,0,0,0.55);
-    --accent-glow: rgba(63,214,255,0.55);
+    --text: #eef5ff;
+    --muted: #7f9cc0;
+    --accent-glow: rgba(63, 214, 255, 0.45);
   }
   * { box-sizing: border-box; }
   body {
@@ -28,127 +28,131 @@
     align-items: center;
     justify-content: center;
     background:
-      linear-gradient(180deg, rgba(3,7,16,0.76) 0%, rgba(3,7,16,0.95) 100%),
+      linear-gradient(160deg, rgba(3, 7, 18, 0.72) 0%, rgba(4, 9, 24, 0.92) 100%),
       url('bg.png');
     background-size: cover;
     background-position: center;
     color: var(--text);
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+    padding: 18px;
   }
   .card {
     width: 100%;
-    max-width: 320px;
+    max-width: 370px;
     background: var(--panel);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
     border: 1px solid var(--line);
-    border-top: 3px solid var(--accent);
-    border-radius: 6px;
-    padding: 30px 26px;
-    margin: 16px;
+    border-radius: 18px;
+    padding: 34px 28px 30px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .mascot-ring {
+    width: 70px;
+    height: 70px;
+    margin: 0 auto 16px;
+    padding: 6px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, rgba(63, 214, 255, 0.22), rgba(91, 124, 255, 0.22));
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 0 26px rgba(63, 214, 255, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   .mascot {
-    display: block;
-    width: 60px;
-    height: 60px;
+    width: 100%;
+    height: 100%;
     object-fit: contain;
-    object-position: center;
-    border-radius: 8px;
-    margin: 0 auto 14px;
-    filter: drop-shadow(0 0 12px rgba(63,214,255,0.4));
+    filter: drop-shadow(0 0 10px rgba(63, 214, 255, 0.45));
   }
   h1 {
     font-family: 'Orbitron', sans-serif;
-    font-size: 1.3rem;
-    font-weight: 700;
-    margin: 0 0 4px;
+    font-size: 1.45rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    margin: 0 0 6px;
     text-align: center;
     color: var(--text);
-    animation: name-power-on 1.3s steps(1,end) both,
-               name-glow 3.6s ease-in-out 1.3s infinite;
-  }
-  @keyframes name-power-on {
-    0%   { opacity: 0; text-shadow: none; }
-    6%   { opacity: 1; text-shadow: 0 0 22px var(--accent-glow); }
-    8%   { opacity: 0.3; text-shadow: none; }
-    11%  { opacity: 1; text-shadow: 0 0 22px var(--accent-glow); }
-    13%  { opacity: 0.4; text-shadow: none; }
-    16%  { opacity: 1; text-shadow: 0 0 22px var(--accent-glow); }
-    55%  { opacity: 1; }
-    57%  { opacity: 0.35; text-shadow: none; }
-    59%  { opacity: 1; text-shadow: 0 0 22px var(--accent-glow); }
-    100% { opacity: 1; text-shadow: 0 0 14px var(--accent-glow); }
-  }
-  @keyframes name-glow {
-    0%, 100% { text-shadow: 0 0 12px var(--accent-glow); }
-    50%      { text-shadow: 0 0 24px var(--accent-glow); }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    h1 { animation: none; text-shadow: 0 0 14px var(--accent-glow); }
+    text-shadow: 0 0 18px var(--accent-glow);
   }
   p.sub {
     color: var(--muted);
-    font-size: 0.78rem;
+    font-size: 0.84rem;
     text-align: center;
     margin: 0 0 24px;
   }
   label {
     display: block;
     font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     color: var(--muted);
-    margin-bottom: 6px;
+    margin-bottom: 8px;
   }
   input[type="password"] {
     width: 100%;
-    padding: 11px 12px;
-    border-radius: 5px;
+    padding: 12px 14px;
+    border-radius: 10px;
     border: 1px solid var(--line);
-    background: rgba(3,10,22,0.55);
+    background: rgba(4, 10, 22, 0.7);
     color: var(--text);
-    font-family: 'Rajdhani', sans-serif;
-    font-size: 0.9rem;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 0.92rem;
     margin-bottom: 16px;
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
   }
   input[type="password"]:focus {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px rgba(63,214,255,0.18);
+    box-shadow: 0 0 0 3px rgba(63, 214, 255, 0.2);
   }
   button {
     width: 100%;
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #ffffff;
     border: none;
-    border-radius: 6px;
+    border-radius: 10px;
     padding: 12px 16px;
-    font-family: 'Orbitron', sans-serif;
-    font-size: 0.85rem;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 0.92rem;
     font-weight: 700;
-    letter-spacing: 0.01em;
     cursor: pointer;
-    box-shadow: 0 3px 0 #1f8fb3;
-    transform: translateY(0);
-    transition: transform 0.08s ease, box-shadow 0.08s ease;
+    box-shadow: 0 8px 22px rgba(63, 214, 255, 0.3);
+    transition: transform 0.1s ease, box-shadow 0.16s ease;
   }
-  button:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 0 0 #1f8fb3; }
-  button:disabled { opacity: 0.6; cursor: default; }
+  button:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 10px 28px rgba(63, 214, 255, 0.45);
+  }
+  button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
   .error {
     color: var(--signal-hot);
-    font-family: 'Rajdhani', sans-serif;
-    font-size: 0.78rem;
+    font-size: 0.8rem;
     margin: -8px 0 14px;
-    min-height: 1em;
+    min-height: 1.1em;
+    text-align: center;
   }
 </style>
 </head>
 <body>
   <form class="card" id="loginForm">
-    <img class="mascot" src="mascot.png" alt="" />
-    <h1>EXZ V3</h1>
-    <p class="sub">Enter the panel password to continue</p>
+    <div class="mascot-ring">
+      <img class="mascot" src="mascot.png" alt="EXZ V4" />
+    </div>
+    <h1>EXZ V4</h1>
+    <p class="sub">Enter your panel password to unlock the studio deck</p>
     <label for="password">Password</label>
     <input type="password" id="password" autocomplete="current-password" autofocus />
     <div class="error" id="error"></div>
-    <button type="submit" id="submitBtn">Log in</button>
+    <button type="submit" id="submitBtn">Unlock Panel</button>
   </form>
 
   <script>
@@ -174,7 +178,7 @@
       } catch (err) {
         errorEl.textContent = err.message;
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Log in';
+        submitBtn.textContent = 'Unlock Panel';
         passwordInput.select();
       }
     });
