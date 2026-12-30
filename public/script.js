@@ -90,29 +90,38 @@ function toast(message, ok = true) {
   setTimeout(() => el.remove(), 3800);
 }
 
+const MAX_LOG_ITEMS = 200;
+let serverLogEntries = [];
+let localLogEntries = [];
+
+function renderLogs() {
+  const combined = [...localLogEntries, ...serverLogEntries]
+    .sort((a, b) => b.timeMs - a.timeMs)
+    .slice(0, MAX_LOG_ITEMS);
+
+  const frag = document.createDocumentFragment();
+  const seen = new Set();
+
+  for (const item of combined) {
+    if (seen.has(item.key)) continue;
+    seen.add(item.key);
+
+    const line = document.createElement('div');
+    if (!item.ok) line.className = 'fail';
+    line.textContent = `[${new Date(item.timeMs).toLocaleTimeString()}] ${item.text}`;
+    frag.appendChild(line);
+  }
+
+  logEl.replaceChildren(frag);
+}
+
 function log(msg, ok = true) {
-  const time = new Date().toLocaleTimeString();
-  const line = document.createElement('div');
-
-  if (!ok) {
-    line.className = 'fail';
-  }
-
-  line.textContent = `[${time}] ${msg}`;
-  line.dataset.logKey = `${time}|${msg}|${ok ? 'ok' : 'fail'}`;
-
-  const duplicate = [...logEl.children].some(
-    (existing) => existing.dataset.logKey === line.dataset.logKey
-  );
-
-  if (duplicate) {
-    return;
-  }
-
-  logEl.prepend(line);
-
-  while (logEl.children.length > 200) {
-    logEl.removeChild(logEl.lastChild);
+  const timeMs = Date.now();
+  const key = `local|${Math.floor(timeMs / 1000)}|${msg}|${ok ? 'ok' : 'fail'}`;
+  if (!localLogEntries.some((e) => e.key === key)) {
+    localLogEntries.unshift({ timeMs, text: msg, ok, key });
+    if (localLogEntries.length > 50) localLogEntries.length = 50;
+    renderLogs();
   }
 }
 
@@ -969,43 +978,20 @@ async function loadPersistedLogs() {
       headers: headers(),
     });
 
-    const seen = new Set(
-      [...logEl.children].map(
-        (node) => node.dataset.logKey || node.textContent
-      )
-    );
-
-    const entries = [...(data.logs || [])].reverse();
-
-    entries.forEach((entry) => {
-      const key = `${entry.time}|${entry.botName}|${
-        entry.message
-      }|${entry.ok ? 'ok' : 'fail'}`;
-
-      if (seen.has(key)) {
-        return;
-      }
-
-      const line = document.createElement('div');
-
-      if (!entry.ok) {
-        line.className = 'fail';
-      }
-
-      line.textContent = `[${new Date(
-        entry.time
-      ).toLocaleTimeString()}] ${entry.botName}: ${
-        entry.message
-      }`;
-
-      line.dataset.logKey = key;
-      logEl.prepend(line);
-      seen.add(key);
+    serverLogEntries = (data.logs || []).slice(0, MAX_LOG_ITEMS).map((entry, idx) => {
+      const parsedMs = Date.parse(entry.time);
+      const timeMs = Number.isFinite(parsedMs) ? parsedMs : Date.now() - idx;
+      const text = entry.botName ? `${entry.botName}: ${entry.message}` : entry.message;
+      const ok = entry.ok !== false;
+      return {
+        timeMs,
+        text,
+        ok,
+        key: `srv|${entry.time}|${entry.botName}|${entry.message}|${ok ? 'ok' : 'fail'}`,
+      };
     });
 
-    while (logEl.children.length > 200) {
-      logEl.removeChild(logEl.lastChild);
-    }
+    renderLogs();
   } catch {
     // Non-fatal.
   }
