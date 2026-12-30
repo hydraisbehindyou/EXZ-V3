@@ -534,7 +534,7 @@ async function fetchSpotifyTrackQuery(spotifyUrl) {
 
   try {
     const pageRes = await fetch(normalized, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EXZ-V3/1.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EXZ-V4/1.0)' },
     });
     if (pageRes.ok) {
       const html = await pageRes.text();
