@@ -246,6 +246,7 @@ function addLog(botName, message, ok = true) {
 
 let bots = [];
 if (require.main === module) {
+  let selfbotLoginIdx = 0;
   bots = tokenEntries.map(({ token, kind, name }, i) => {
     const id = `${kind === 'selfbot' ? 'selfbot' : 'bot'}${i + 1}`;
     const client =
@@ -311,32 +312,45 @@ if (require.main === module) {
       }
     });
 
-    client.once('ready', async () => {
+    client.once('ready', () => {
       bot.ready = true;
       addLog(bot.name, `Logged in as ${client.user.tag}`);
 
       if (bot.autoResume && bot.wasConnected && bot.lastGuildId && bot.lastChannelId) {
-        try {
-          const skipPlayOnJoin = bot.wasPlaying && (!!bot.currentSoundId || !!(bot.currentStream && bot.currentStream.url));
-          await joinChannel(bot, bot.lastGuildId, bot.lastChannelId, { skipPlayOnJoin });
-          addLog(bot.name, 'Restored voice connection after restart.');
-          if (bot.wasPlaying) {
-            if (bot.currentSoundId) {
-              await playSound(bot, bot.currentSoundId, undefined, undefined, undefined, undefined, undefined, bot.currentSoundShared);
-              addLog(bot.name, `Resumed saved sound after restart.`);
-            } else if (bot.currentStream && bot.currentStream.url) {
-              await playLiveUrl(bot, bot.currentStream.url);
-              addLog(bot.name, `Resumed "${bot.currentStream.title || bot.currentStream.url}" after restart.`);
+        // Delay auto-resume for self-bots so voice joins don't fire immediately on READY.
+        const resumeDelayMs = kind === 'selfbot' ? 4500 + Math.floor(Math.random() * 3500) : 500;
+        setTimeout(async () => {
+          if (bot.manualDisconnect) return;
+          try {
+            const skipPlayOnJoin = bot.wasPlaying && (!!bot.currentSoundId || !!(bot.currentStream && bot.currentStream.url));
+            await joinChannel(bot, bot.lastGuildId, bot.lastChannelId, { skipPlayOnJoin });
+            addLog(bot.name, 'Restored voice connection after restart.');
+            if (bot.wasPlaying) {
+              if (bot.currentSoundId) {
+                await playSound(bot, bot.currentSoundId, undefined, undefined, undefined, undefined, undefined, bot.currentSoundShared);
+                addLog(bot.name, `Resumed saved sound after restart.`);
+              } else if (bot.currentStream && bot.currentStream.url) {
+                await playLiveUrl(bot, bot.currentStream.url);
+                addLog(bot.name, `Resumed "${bot.currentStream.title || bot.currentStream.url}" after restart.`);
+              }
             }
+          } catch (err) {
+            addLog(bot.name, `Auto-resume after restart failed: ${err.message}`, false);
           }
-        } catch (err) {
-          addLog(bot.name, `Auto-resume after restart failed: ${err.message}`, false);
-        }
+        }, resumeDelayMs);
       }
     });
     client.on('error', (err) => addLog(bot.name, `Client error: ${err.message}`, false));
 
-    client.login(token).catch((err) => addLog(bot.name, `Login failed: ${err.message}`, false));
+    const loginDelayMs = kind === 'selfbot' ? (selfbotLoginIdx++) * 3500 + (selfbotLoginIdx > 1 ? Math.floor(Math.random() * 1500) : 0) : 0;
+    setTimeout(() => {
+      client.login(token).catch((err) => {
+        const msg = /invalid token|401/i.test(err.message)
+          ? `Login failed: ${err.message} (Discord invalidated/reset this token — generate a fresh token and avoid frequent restarts from cloud IPs.)`
+          : `Login failed: ${err.message}`;
+        addLog(bot.name, msg, false);
+      });
+    }, loginDelayMs);
 
     return bot;
   });
