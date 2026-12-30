@@ -250,6 +250,7 @@ const TOGGLES = {
   amplifyToggle: 'amplify',
   bassBoostToggle: 'bassBoost',
   distortionToggle: 'distortion',
+  autoResumeToggle: 'autoResume',
 };
 
 let draggingVolume = false;
@@ -294,6 +295,27 @@ async function saveSettings(changes) {
   }
 }
 
+function renderNowPlaying() {
+  const box = document.getElementById('nowPlayingBox');
+  const sourceEl = document.getElementById('nowPlayingSource');
+  const titleEl = document.getElementById('nowPlayingTitle');
+  if (!box || !sourceEl || !titleEl) return;
+
+  const isAll = currentBotId() === 'all';
+  const activeBot = isAll
+    ? latestBotsData.find((b) => b.nowPlaying)
+    : latestBotsData.find((b) => b.id === currentBotId());
+
+  if (!activeBot || !activeBot.nowPlaying) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  sourceEl.textContent = (activeBot.nowPlaying.source || 'LIVE').toUpperCase();
+  titleEl.textContent = activeBot.nowPlaying.title || 'Playing audio';
+  box.classList.remove('hidden');
+}
+
 async function refreshStatus() {
   if (!currentBotId()) {
     return;
@@ -305,6 +327,7 @@ async function refreshStatus() {
 
     updateControlsForCurrentBot();
     renderHealth();
+    renderNowPlaying();
     return;
   }
 
@@ -328,6 +351,7 @@ async function refreshStatus() {
     }
 
     renderHealth();
+    renderNowPlaying();
   } catch {
     statusEl.textContent = 'Could not reach server.';
   }
@@ -776,11 +800,89 @@ document
         toast('Playing sound.');
         log('Playing sound.');
       }
+      await loadBots();
+      refreshStatus();
     } catch (err) {
       toast(`Play failed: ${err.message}`, false);
       log(`Play failed: ${err.message}`, false);
     }
   });
+
+async function streamLiveUrl() {
+  const input = document.getElementById('liveUrlInput');
+  const btn = document.getElementById('playUrlBtn');
+  const saveToggle = document.getElementById('saveUrlToggle');
+  const url = input ? input.value.trim() : '';
+
+  if (!url) {
+    return toast('Paste a YouTube, Spotify, or audio link first.', false);
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+  }
+
+  try {
+    const displayVolume = clampPercent(
+      volumeSlider ? volumeSlider.value : VOLUME_MAX_PERCENT
+    );
+
+    const data = await api('/api/play-url', {
+      method: 'POST',
+      headers: headers({
+        'Content-Type': 'application/json',
+      }),
+      body: JSON.stringify({
+        botId: currentBotId(),
+        url,
+        saveToLibrary: !!(saveToggle && saveToggle.checked),
+        volume: displayVolume,
+        loop: document.getElementById('loopToggle').checked,
+        amplify: document.getElementById('amplifyToggle').checked,
+        bassBoost: document.getElementById('bassBoostToggle').checked,
+        distortion: document.getElementById('distortionToggle').checked,
+      }),
+    });
+
+    if (data.results) {
+      logResults(data.results, 'stream');
+    } else {
+      toast(`Streaming: ${data.title || 'Live audio'}`);
+      log(`Streaming [${data.source || 'url'}]: ${data.title || url}`);
+    }
+
+    if (data.savedSound) {
+      toast(`Saved "${data.savedSound.name}" to library.`);
+      await loadSounds();
+    }
+    await loadBots();
+    refreshStatus();
+  } catch (err) {
+    toast(`Stream failed: ${err.message}`, false);
+    log(`Stream failed: ${err.message}`, false);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '▶ Stream';
+    }
+  }
+}
+
+const playUrlBtn = document.getElementById('playUrlBtn');
+if (playUrlBtn) {
+  playUrlBtn.addEventListener('click', streamLiveUrl);
+}
+
+const liveUrlInput = document.getElementById('liveUrlInput');
+if (liveUrlInput) {
+  liveUrlInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      streamLiveUrl();
+    }
+  });
+}
 
 document
   .getElementById('stopBtn')
@@ -798,6 +900,8 @@ document
 
       toast('Stopped.');
       log('Stopped playback.');
+      await loadBots();
+      refreshStatus();
     } catch (err) {
       toast(`Stop failed: ${err.message}`, false);
     }

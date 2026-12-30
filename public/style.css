@@ -506,6 +506,63 @@ button.danger:active { box-shadow: 0 0 0 var(--signal-hot-dark), inset 0 1px 0 r
   padding: 18px 0 4px;
 }
 
+/* ---------- Live Music & Now Playing ---------- */
+
+.live-url-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.live-url-row input[type="text"] {
+  margin-top: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.live-url-row button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.now-playing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(63,214,255,0.35);
+  background: rgba(63,214,255,0.08);
+  font-size: 0.84rem;
+}
+
+.now-playing.hidden {
+  display: none;
+}
+
+.now-playing-badge {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  flex-shrink: 0;
+}
+
+.now-playing-title {
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- Toasts ---------- */
 
 .toast-host {

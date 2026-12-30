@@ -56,7 +56,22 @@
       </section>
 
       <section class="module module-sound">
-        <h2>Sound library</h2>
+        <h2>Sound library &amp; live music</h2>
+        <div id="nowPlayingBox" class="now-playing hidden">
+          <span class="now-playing-badge" id="nowPlayingSource">LIVE</span>
+          <span class="now-playing-title" id="nowPlayingTitle">Nothing playing</span>
+        </div>
+
+        <label>Live music link (YouTube, Spotify, or audio URL)
+          <div class="live-url-row">
+            <input type="text" id="liveUrlInput" placeholder="Paste YouTube or Spotify link…" />
+            <button id="playUrlBtn" class="primary" type="button">▶ Stream</button>
+          </div>
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="saveUrlToggle" /> Save streamed track to library (keeps across restarts)
+        </label>
+
         <label>Upload a sound file (mp3, wav, ogg…)
           <input type="file" id="soundFile" accept="audio/*" />
         </label>
@@ -82,6 +97,9 @@
         </label>
         <label class="checkbox-label">
           <input type="checkbox" id="playOnJoinToggle" /> Play selected sound automatically on join
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="autoResumeToggle" checked /> Auto-rejoin &amp; resume music after restart
         </label>
 
         <div class="btn-row">
