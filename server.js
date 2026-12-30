@@ -11,6 +11,8 @@ const ffmpegPath = require('ffmpeg-static');
 
 const { Client: SelfClient, Intents } = require('discord.js-selfbot-v13');
 const { Client: BotClient, GatewayIntentBits } = require('discord.js');
+// Selfbot library is aliased in package.json to a maintained fork with better
+// client identity (device / super-properties). Prefer cache over REST fetches.
 const { spawn } = require('child_process');
 
 const {
@@ -177,7 +179,15 @@ if (require.main === module) {
     const id = `${kind === 'selfbot' ? 'selfbot' : 'bot'}${i + 1}`;
     const client =
       kind === 'selfbot'
-        ? new SelfClient({ intents: [Intents.FLAGS.GUILDS, Intents.FLAGS.GUILD_VOICE_STATES] })
+        ? new SelfClient({
+            // Minimal intents; user accounts do not use bot-style privileged intents.
+            // checkUpdate false avoids an extra version check request on login.
+            checkUpdate: false,
+            // Prefer desktop identity so X-Super-Properties / UA match a real client
+            // more closely than the library default. Helps reduce immediate invalidation.
+            device: 'desktop',
+            intents: [Intents.FLAGS.GUILDS, Intents.FLAGS.GUILD_VOICE_STATES],
+          })
         : new BotClient({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
     const player = createAudioPlayer();
 
@@ -264,8 +274,10 @@ function botSoundsDir(bot) {
 
 async function joinChannel(bot, guildId, channelId) {
   await ensureBotReady(bot);
-  const guild = await bot.client.guilds.fetch(guildId);
-  const channel = await guild.channels.fetch(channelId);
+  let guild = bot.client.guilds.cache.get(guildId);
+  if (!guild) guild = await bot.client.guilds.fetch(guildId);
+  let channel = guild.channels.cache.get(channelId);
+  if (!channel) channel = await guild.channels.fetch(channelId);
   if (!channel || !isVoiceChannel(channel)) {
     throw new Error('That channel ID is not a voice or stage channel in that server.');
   }
@@ -750,12 +762,42 @@ app.get('/api/channels', async (req, res) => {
   const { botId, guildId } = req.query;
   try {
     const bot = getBot(botId);
-    const guild = await bot.client.guilds.fetch(guildId);
-    const channels = await guild.channels.fetch();
-    const voice = [...channels.values()]
+    await ensureBotReady(bot);
+
+    // Prefer the READY / GUILD_CREATE cache. A full channels.fetch() on a
+    // user-token client is a common Discord detection trigger and frequently
+    // invalidates the token right after the panel loads the channel list.
+    let guild = bot.client.guilds.cache.get(guildId);
+    if (!guild) {
+      try {
+        guild = await bot.client.guilds.fetch(guildId);
+      } catch (fetchErr) {
+        return res.status(404).json({
+          error: `Guild not found or not accessible: ${fetchErr.message}`,
+        });
+      }
+    }
+
+    let channelCollection = guild.channels.cache;
+    // Only hit the REST endpoint when the cache is empty (e.g. partial ready).
+    if (!channelCollection || channelCollection.size === 0) {
+      try {
+        channelCollection = await guild.channels.fetch();
+      } catch (fetchErr) {
+        return res.status(500).json({
+          error: `Could not load channels (cache empty and fetch failed): ${fetchErr.message}`,
+        });
+      }
+    }
+
+    const voice = [...channelCollection.values()]
       .filter((c) => isVoiceChannel(c))
-      .map((c) => ({ id: c.id, name: c.name, memberCount: c.members.size }));
-    res.json({ channels: voice });
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        memberCount: c.members ? c.members.size : 0,
+      }));
+    res.json({ channels: voice, source: channelCollection === guild.channels.cache ? 'cache' : 'fetch' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -765,10 +807,13 @@ app.get('/api/channel-members', async (req, res) => {
   const { botId, guildId, channelId } = req.query;
   try {
     const bot = getBot(botId);
-    const guild = await bot.client.guilds.fetch(guildId);
-    const channel = await guild.channels.fetch(channelId);
+    await ensureBotReady(bot);
+    let guild = bot.client.guilds.cache.get(guildId);
+    if (!guild) guild = await bot.client.guilds.fetch(guildId);
+    let channel = guild.channels.cache.get(channelId);
+    if (!channel) channel = await guild.channels.fetch(channelId);
     if (!isVoiceChannel(channel)) throw new Error('Not a voice channel.');
-    const members = [...channel.members.values()].map((m) => ({
+    const members = [...(channel.members?.values() || [])].map((m) => ({
       id: m.id, tag: m.user.tag, bot: m.user.bot,
     }));
     res.json({ members });
