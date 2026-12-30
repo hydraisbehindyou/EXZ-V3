@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>EXZ V4 — Discord Soundboard Panel</title>
+<link rel="icon" type="image/png" href="mascot.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css" />
@@ -62,12 +63,11 @@
           <span class="now-playing-title" id="nowPlayingTitle">Nothing playing</span>
         </div>
 
-        <label>Live music link (YouTube, Spotify, or audio URL)
-          <div class="live-url-row">
-            <input type="text" id="liveUrlInput" placeholder="Paste YouTube or Spotify link…" />
-            <button id="playUrlBtn" class="primary" type="button">▶ Stream</button>
-          </div>
-        </label>
+        <label for="liveUrlInput" class="live-url-label">Live music link (YouTube, Spotify, or audio URL)</label>
+        <div class="live-url-row">
+          <input type="text" id="liveUrlInput" placeholder="Paste YouTube or Spotify link…" />
+          <button id="playUrlBtn" class="primary" type="button">▶ Stream</button>
+        </div>
         <label class="checkbox-label">
           <input type="checkbox" id="saveUrlToggle" /> Save streamed track to library (keeps across restarts)
         </label>
@@ -80,7 +80,7 @@
         </div>
         <div id="soundList" class="sound-list"></div>
 
-        <label class="volume-label">Volume: <span id="volumeReadout">100%</span> <span class="hint">(5000% is loudest, 0% is silent)</span>
+        <label class="volume-label">Volume: <span id="volumeReadout">5000%</span> <span class="hint">(5000% is loudest, 0% is silent)</span>
          <input type="range" id="volumeSlider" min="0" max="5000" value="5000" />
         </label>
         <label class="checkbox-label">

@@ -508,11 +508,15 @@ button.danger:active { box-shadow: 0 0 0 var(--signal-hot-dark), inset 0 1px 0 r
 
 /* ---------- Live Music & Now Playing ---------- */
 
+.live-url-label {
+  margin-bottom: 8px;
+}
+
 .live-url-row {
   display: flex;
   gap: 8px;
   align-items: center;
-  margin-top: 8px;
+  margin-bottom: 14px;
 }
 
 .live-url-row input[type="text"] {
