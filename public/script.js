@@ -1023,3 +1023,35 @@ document
   setInterval(loadBots, 15000);
   setInterval(loadPersistedLogs, 5000);
 })();
+
+const soundSearchInput = document.getElementById('soundSearch');
+if (soundSearchInput) {
+  soundSearchInput.addEventListener('input', () => {
+    const query = soundSearchInput.value.trim().toLowerCase();
+    document.querySelectorAll('#soundList .sound-item').forEach((item) => {
+      const nameEl = item.querySelector('.name');
+      const text = nameEl ? nameEl.textContent.toLowerCase() : '';
+      item.style.display = !query || text.includes(query) ? '' : 'none';
+    });
+  });
+}
+
+const DSP_PRESETS = {
+  clean: { volume: 4500, bassBoost: false, amplify: false, distortion: false },
+  bass: { volume: 5000, bassBoost: true, amplify: false, distortion: false },
+  loud: { volume: 5000, bassBoost: true, amplify: true, distortion: false },
+  chaos: { volume: 5000, bassBoost: true, amplify: true, distortion: true },
+};
+
+document.querySelectorAll('.preset-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = DSP_PRESETS[btn.dataset.preset];
+    if (!preset) return;
+    syncVolumeDisplay(preset.volume);
+    document.getElementById('bassBoostToggle').checked = preset.bassBoost;
+    document.getElementById('amplifyToggle').checked = preset.amplify;
+    document.getElementById('distortionToggle').checked = preset.distortion;
+    saveSettings(preset);
+    toast(`Applied "${btn.textContent}" preset.`);
+  });
+});

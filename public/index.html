@@ -6,124 +6,198 @@
 <title>EXZ V4 — Discord Soundboard Panel</title>
 <link rel="icon" type="image/png" href="mascot.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Orbitron:wght@600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <button id="themeToggle" class="theme-toggle" title="Toggle theme">🌙</button>
-  <button id="logoutBtn" class="logout-btn" title="Log out">Log out</button>
+  <div class="bg-orb bg-orb-1" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-2" aria-hidden="true"></div>
 
   <div class="wrap">
-    <header class="deck-header">
-      <img class="mascot" src="mascot.png" alt="" />
-      <div class="deck-header-text">
-        <h1>EXZ V4</h1>
-        <p class="deck-sub">Voice &amp; soundboard control</p>
+    <header class="topbar">
+      <div class="brand">
+        <div class="mascot-ring">
+          <img class="mascot" src="mascot.png" alt="EXZ V4" />
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>EXZ V4</h1>
+            <span class="version-pill">STUDIO DECK</span>
+          </div>
+          <p class="deck-sub">Voice &amp; live audio command center</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="telemetry-pill" title="Active bot status">
+          <span class="pulse-dot"></span>
+          <span class="telemetry" id="botStatus">Checking bot status…</span>
+        </div>
+        <button id="themeToggle" class="icon-btn" type="button" title="Toggle theme">🌙</button>
+        <button id="logoutBtn" class="logout-btn" type="button" title="Log out">Log out</button>
       </div>
     </header>
 
-    <p class="telemetry" id="botStatus">Checking bot status…</p>
+    <div id="nowPlayingBox" class="now-playing hidden">
+      <div class="eq-bars" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <span class="now-playing-badge" id="nowPlayingSource">LIVE</span>
+      <div class="now-playing-meta">
+        <span class="now-playing-label">NOW PLAYING</span>
+        <span class="now-playing-title" id="nowPlayingTitle">Nothing playing</span>
+      </div>
+    </div>
 
-    <div class="deck">
-
-      <section class="module module-select">
-        <h2>Choose bot</h2>
-        <label>Active bot
+    <main class="deck">
+      <div class="deck-col deck-col-left">
+        <section class="module module-select">
+          <div class="module-head">
+            <h2><span class="mod-icon">◈</span> Active Bot</h2>
+          </div>
+          <label class="field-label" for="botSelect">Select target</label>
           <select id="botSelect"></select>
-        </label>
-        <div id="botHealth" class="health"></div>
-      </section>
+          <div id="botHealth" class="health"></div>
+        </section>
 
-      <section class="module module-connect">
-        <h2>Connect</h2>
-        <label>Server (Guild) ID
+        <section class="module module-connect">
+          <div class="module-head">
+            <h2><span class="mod-icon">◉</span> Voice Connection</h2>
+          </div>
+          <label class="field-label" for="guildId">Server (Guild) ID</label>
           <input type="text" id="guildId" placeholder="e.g. 123456789012345678" />
-        </label>
-        <label>Voice Channel
+
+          <label class="field-label" for="channelSelect">Voice Channel</label>
           <select id="channelSelect">
             <option value="">— load channels first —</option>
           </select>
-        </label>
-        <div class="btn-row">
-          <button id="loadChannelsBtn" class="secondary">Load channels</button>
-          <button id="previewMembersBtn" class="secondary">Preview members</button>
-        </div>
-        <div id="membersPreview" class="members-preview"></div>
-        <div class="btn-row">
-          <button id="joinBtn" class="primary">Join channel</button>
-          <button id="rejoinBtn" class="secondary">Rejoin last</button>
-          <button id="disconnectBtn" class="danger">Disconnect</button>
-        </div>
-      </section>
 
-      <section class="module module-sound">
-        <h2>Sound library &amp; live music</h2>
-        <div id="nowPlayingBox" class="now-playing hidden">
-          <span class="now-playing-badge" id="nowPlayingSource">LIVE</span>
-          <span class="now-playing-title" id="nowPlayingTitle">Nothing playing</span>
-        </div>
+          <div class="btn-row">
+            <button id="loadChannelsBtn" class="secondary" type="button">Load channels</button>
+            <button id="previewMembersBtn" class="secondary" type="button">Preview members</button>
+          </div>
+          <div id="membersPreview" class="members-preview"></div>
+          <div class="btn-row btn-row-tight">
+            <button id="joinBtn" class="primary" type="button">Join channel</button>
+            <button id="rejoinBtn" class="secondary" type="button">Rejoin last</button>
+            <button id="disconnectBtn" class="danger" type="button">Disconnect</button>
+          </div>
+        </section>
 
-        <label for="liveUrlInput" class="live-url-label">Live music link (YouTube, Spotify, or audio URL)</label>
-        <div class="live-url-row">
-          <input type="text" id="liveUrlInput" placeholder="Paste YouTube or Spotify link…" />
-          <button id="playUrlBtn" class="primary" type="button">▶ Stream</button>
-        </div>
-        <label class="checkbox-label">
-          <input type="checkbox" id="saveUrlToggle" /> Save streamed track to library (keeps across restarts)
-        </label>
+        <section class="module module-control">
+          <div class="module-head">
+            <h2><span class="mod-icon">⚡</span> Quick Control &amp; Presets</h2>
+          </div>
+          <div class="btn-row">
+            <button id="muteBotsBtn" class="danger" type="button">Mute (self)</button>
+            <button id="unmuteBotsBtn" class="secondary" type="button">Unmute</button>
+          </div>
+          <div class="preset-section">
+            <span class="field-label">DSP Sound Presets</span>
+            <div class="preset-row">
+              <button class="preset-btn" type="button" data-preset="clean">Clean</button>
+              <button class="preset-btn" type="button" data-preset="bass">Deep Bass</button>
+              <button class="preset-btn" type="button" data-preset="loud">Max Boost</button>
+              <button class="preset-btn" type="button" data-preset="chaos">Chaos</button>
+            </div>
+          </div>
+        </section>
+      </div>
 
-        <label>Upload a sound file (mp3, wav, ogg…)
-          <input type="file" id="soundFile" accept="audio/*" />
-        </label>
-        <div class="btn-row">
-          <button id="uploadBtn">Upload</button>
-        </div>
-        <div id="soundList" class="sound-list"></div>
+      <div class="deck-col deck-col-right">
+        <section class="module module-sound">
+          <div class="module-head">
+            <h2><span class="mod-icon">♫</span> Sound Library &amp; Live Stream</h2>
+          </div>
 
-        <label class="volume-label">Volume: <span id="volumeReadout">5000%</span> <span class="hint">(5000% is loudest, 0% is silent)</span>
-         <input type="range" id="volumeSlider" min="0" max="5000" value="5000" />
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" id="loopToggle" /> Loop selected sound
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" id="amplifyToggle" /> Amplify (extra loud, adds some distortion)
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" id="bassBoostToggle" /> Bass boost
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" id="distortionToggle" /> Distortion
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" id="playOnJoinToggle" /> Play selected sound automatically on join
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" id="autoResumeToggle" checked /> Auto-rejoin &amp; resume music after restart
-        </label>
+          <div class="stream-panel">
+            <label for="liveUrlInput" class="field-label">Live music link (YouTube, Spotify, or audio URL)</label>
+            <div class="live-url-row">
+              <input type="text" id="liveUrlInput" placeholder="Paste YouTube or Spotify link and press Enter…" />
+              <button id="playUrlBtn" class="primary" type="button">▶ Stream</button>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="saveUrlToggle" />
+              <span class="switch-track"></span>
+              <span class="switch-text">Save streamed track to library (keeps across restarts)</span>
+            </label>
+          </div>
 
-        <div class="btn-row">
-          <button id="playBtn" class="primary">▶ Play</button>
-          <button id="stopBtn" class="danger">■ Stop</button>
-        </div>
-      </section>
+          <div class="library-panel">
+            <div class="upload-row">
+              <div class="upload-input-wrap">
+                <label class="field-label" for="soundFile">Upload audio file (mp3, wav, ogg…)</label>
+                <input type="file" id="soundFile" accept="audio/*" />
+              </div>
+              <button id="uploadBtn" class="secondary" type="button">Upload</button>
+            </div>
 
-      <section class="module module-control">
-        <h2>Bot control</h2>
-        <div class="btn-row">
-          <button id="muteBotsBtn" class="danger">Mute (self)</button>
-          <button id="unmuteBotsBtn" class="secondary">Unmute</button>
-        </div>
-      </section>
+            <div class="library-search-wrap">
+              <input type="text" id="soundSearch" placeholder="Filter saved sounds…" autocomplete="off" />
+            </div>
 
-    </div>
+            <div id="soundList" class="sound-list"></div>
+          </div>
+
+          <div class="mixer-panel">
+            <div class="volume-head">
+              <label class="field-label" for="volumeSlider">Master Output Gain</label>
+              <span class="volume-badge" id="volumeReadout">5000%</span>
+            </div>
+            <input type="range" id="volumeSlider" min="0" max="5000" value="5000" />
+            <div class="hint">0% silent · 5000% max output</div>
+
+            <div class="switch-grid">
+              <label class="switch-row">
+                <input type="checkbox" id="loopToggle" />
+                <span class="switch-track"></span>
+                <span class="switch-text">Loop track</span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="amplifyToggle" />
+                <span class="switch-track"></span>
+                <span class="switch-text">Amplify (+12dB)</span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="bassBoostToggle" />
+                <span class="switch-track"></span>
+                <span class="switch-text">Bass boost</span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="distortionToggle" />
+                <span class="switch-track"></span>
+                <span class="switch-text">Distortion</span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="playOnJoinToggle" />
+                <span class="switch-track"></span>
+                <span class="switch-text">Play on join</span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="autoResumeToggle" checked />
+                <span class="switch-track"></span>
+                <span class="switch-text">Auto-resume on restart</span>
+              </label>
+            </div>
+
+            <div class="transport-row">
+              <button id="playBtn" class="primary transport-play" type="button">▶ Play Selected</button>
+              <button id="stopBtn" class="danger transport-stop" type="button">■ Stop</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
 
     <section class="module module-log">
-      <h2>Log</h2>
+      <div class="module-head">
+        <h2><span class="mod-icon">▸</span> Activity Console</h2>
+      </div>
       <div id="log" class="log"></div>
     </section>
 
-    <footer class="watermark">Developed By Hydra</footer>
+    <footer class="watermark">EXZ V4 · Developed By Hydra</footer>
   </div>
 
   <div id="toastHost" class="toast-host"></div>
